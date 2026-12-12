@@ -243,3 +243,7 @@ __marimo__/
 # Streamlit
 .streamlit/secrets.toml
 
+# WorldScope AI local databases
+data/*.db
+data/*.sqlite
+data/*.sqlite3

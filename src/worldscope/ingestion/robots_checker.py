@@ -11,6 +11,9 @@ from urllib.request import (
 )
 from urllib.robotparser import RobotFileParser
 
+from worldscope.database.robots_audit_repository import (
+    RobotsAuditRepository,
+)
 from worldscope.ingestion.robots_audit import (
     RobotsAuditRecord,
     create_audit_timestamp,
@@ -46,7 +49,9 @@ class SameOriginRedirectHandler(HTTPRedirectHandler):
         headers,
         new_url,
     ):
-        original_origin = RobotsChecker._get_origin(request.full_url)
+        original_origin = RobotsChecker._get_origin(
+            request.full_url
+        )
         redirect_origin = RobotsChecker._get_origin(new_url)
 
         if original_origin != redirect_origin:
@@ -70,6 +75,7 @@ class RobotsChecker:
         user_agent: str = WORLD_SCOPE_USER_AGENT,
         timeout: int = REQUEST_TIMEOUT_SECONDS,
         cache_ttl_seconds: int = DEFAULT_CACHE_TTL_SECONDS,
+        audit_repository: RobotsAuditRepository | None = None,
     ):
         if not isinstance(user_agent, str) or not user_agent.strip():
             raise ValueError("User agent cannot be empty.")
@@ -88,9 +94,18 @@ class RobotsChecker:
         ):
             raise ValueError("Cache TTL must be a positive integer.")
 
+        if (
+            audit_repository is not None
+            and not isinstance(audit_repository, RobotsAuditRepository)
+        ):
+            raise TypeError(
+                "audit_repository must be a RobotsAuditRepository instance."
+            )
+
         self.user_agent = user_agent
         self.timeout = timeout
         self.cache_ttl_seconds = cache_ttl_seconds
+        self.audit_repository = audit_repository
 
         # Cache format:
         # {
@@ -135,7 +150,9 @@ class RobotsChecker:
         if cached_entry is None:
             return None
 
-        parser, expires_at, status, content_hash, robots_url = cached_entry
+        parser, expires_at, status, content_hash, robots_url = (
+            cached_entry
+        )
 
         if monotonic() >= expires_at:
             del self._cache[origin]
@@ -293,7 +310,7 @@ class RobotsChecker:
         target_url: str,
         source_id: str | None = None,
     ) -> RobotsDecision:
-        """Check access and attach an audit record to the decision."""
+        """Check access and persist the resulting audit record."""
 
         if not isinstance(website_url, str) or not website_url.strip():
             raise ValueError("Website URL cannot be empty.")
@@ -327,11 +344,12 @@ class RobotsChecker:
                 "Target URL must belong to the supplied website."
             )
 
-        # Until the source registry is connected, use the hostname
-        # as a fallback identifier.
         audit_source_id = source_id or website.hostname
 
-        if not isinstance(audit_source_id, str) or not audit_source_id.strip():
+        if (
+            not isinstance(audit_source_id, str)
+            or not audit_source_id.strip()
+        ):
             raise ValueError("Source ID cannot be empty.")
 
         parser, error_decision, metadata = self._fetch_robots(
@@ -339,9 +357,13 @@ class RobotsChecker:
         )
 
         audit_record = self._create_audit_record(
-            audit_source_id,
+            audit_source_id.strip(),
             metadata,
         )
+
+        # Persist the audit record if a repository was provided.
+        if self.audit_repository is not None:
+            self.audit_repository.save_audit_record(audit_record)
 
         if error_decision is not None:
             return RobotsDecision(

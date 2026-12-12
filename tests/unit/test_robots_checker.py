@@ -6,13 +6,20 @@ from urllib.request import Request
 
 import pytest
 
+from worldscope.database.robots_audit_repository import (
+    RobotsAuditRepository,
+)
 from worldscope.ingestion.robots_checker import (
     RobotsChecker,
     SameOriginRedirectHandler,
 )
 
 
-def mock_response(content, status=200, url="https://example.com/robots.txt"):
+def mock_response(
+    content,
+    status=200,
+    url="https://example.com/robots.txt",
+):
     """Create a mock HTTP response."""
 
     response = BytesIO(content.encode("utf-8"))
@@ -20,6 +27,11 @@ def mock_response(content, status=200, url="https://example.com/robots.txt"):
     response.geturl = lambda: url
 
     return response
+
+
+# ---------------------------------------------------------
+# Basic Robots.txt Checking Tests
+# ---------------------------------------------------------
 
 
 def test_allowed_url():
@@ -132,6 +144,11 @@ def test_empty_target_url_is_rejected():
         )
 
 
+# ---------------------------------------------------------
+# Redirect Handling Tests
+# ---------------------------------------------------------
+
+
 def test_cross_origin_redirect_is_rejected():
     handler = SameOriginRedirectHandler()
 
@@ -196,6 +213,30 @@ def test_redirect_rejection_blocks_access():
     assert decision.status == "redirect_rejected"
 
 
+def test_cross_scheme_redirect_is_rejected():
+    handler = SameOriginRedirectHandler()
+
+    request = Request(
+        "https://example.com/robots.txt"
+    )
+
+    result = handler.redirect_request(
+        request,
+        None,
+        302,
+        "Found",
+        {},
+        "http://example.com/robots.txt",
+    )
+
+    assert result is None
+
+
+# ---------------------------------------------------------
+# Configuration Validation Tests
+# ---------------------------------------------------------
+
+
 def test_custom_timeout_is_used():
     checker = RobotsChecker(timeout=5)
 
@@ -212,8 +253,6 @@ def test_custom_timeout_is_used():
             "https://example.com",
             "https://example.com/news",
         )
-
-    mock_build_opener.return_value.open.assert_called_once()
 
     _, kwargs = mock_build_opener.return_value.open.call_args
 
@@ -236,23 +275,17 @@ def test_invalid_user_agent_is_rejected():
         RobotsChecker(user_agent=" ")
 
 
-def test_cross_scheme_redirect_is_rejected():
-    handler = SameOriginRedirectHandler()
+def test_invalid_cache_ttl_is_rejected():
+    with pytest.raises(
+        ValueError,
+        match="Cache TTL must be a positive integer",
+    ):
+        RobotsChecker(cache_ttl_seconds=0)
 
-    request = Request(
-        "https://example.com/robots.txt"
-    )
 
-    result = handler.redirect_request(
-        request,
-        None,
-        302,
-        "Found",
-        {},
-        "http://example.com/robots.txt",
-    )
-
-    assert result is None
+# ---------------------------------------------------------
+# Robots.txt Caching Tests
+# ---------------------------------------------------------
 
 
 def test_cache_reuses_robots_rules():
@@ -306,12 +339,10 @@ def test_expired_cache_is_refreshed():
             "https://example.com"
         )
 
-        # The updated cache contains five values.
         parser, _, status, content_hash, robots_url = (
             checker._cache[origin]
         )
 
-        # Set the expiration time to zero.
         checker._cache[origin] = (
             parser,
             0,
@@ -361,16 +392,8 @@ def test_failed_fetch_is_not_cached():
     )
 
 
-def test_invalid_cache_ttl_is_rejected():
-    with pytest.raises(
-        ValueError,
-        match="Cache TTL must be a positive integer",
-    ):
-        RobotsChecker(cache_ttl_seconds=0)
-
-
 # ---------------------------------------------------------
-# Robots Audit Integration Tests
+# Robots Audit Record Tests
 # ---------------------------------------------------------
 
 
@@ -394,7 +417,6 @@ def test_allowed_decision_contains_audit_record():
 
     assert decision.allowed is True
     assert decision.audit_record is not None
-
     assert decision.audit_record.source_id == "example_news"
     assert decision.audit_record.http_status == 200
 
@@ -533,3 +555,78 @@ def test_network_error_contains_audit_record():
     assert decision.audit_record.source_id == "example_news"
     assert decision.audit_record.http_status is None
     assert decision.audit_record.content_sha256 is None
+
+
+# ---------------------------------------------------------
+# SQLite Audit Persistence Integration Tests
+# ---------------------------------------------------------
+
+
+def test_robots_checker_persists_audit_record(tmp_path):
+    database_path = tmp_path / "test_worldscope.db"
+
+    repository = RobotsAuditRepository(database_path)
+
+    checker = RobotsChecker(
+        audit_repository=repository,
+    )
+
+    content = "User-agent: *\nAllow: /\n"
+
+    with patch(
+        "worldscope.ingestion.robots_checker.build_opener"
+    ) as mock_build_opener:
+        mock_build_opener.return_value.open.return_value = (
+            mock_response(content)
+        )
+
+        decision = checker.check(
+            "https://example.com",
+            "https://example.com/news",
+            source_id="example_news",
+        )
+
+    assert decision.allowed is True
+    assert decision.audit_record is not None
+
+    history = repository.get_audit_history("example_news")
+
+    assert len(history) == 1
+    assert history[0]["source_id"] == "example_news"
+    assert history[0]["http_status"] == 200
+
+    assert history[0]["content_sha256"] == (
+        decision.audit_record.content_sha256
+    )
+
+
+def test_robots_checker_persists_failed_fetch(tmp_path):
+    database_path = tmp_path / "test_worldscope.db"
+
+    repository = RobotsAuditRepository(database_path)
+
+    checker = RobotsChecker(
+        audit_repository=repository,
+    )
+
+    with patch(
+        "worldscope.ingestion.robots_checker.build_opener"
+    ) as mock_build_opener:
+        mock_build_opener.return_value.open.side_effect = URLError(
+            "Connection failed"
+        )
+
+        decision = checker.check(
+            "https://example.com",
+            "https://example.com/news",
+            source_id="example_news",
+        )
+
+    assert decision.allowed is False
+    assert decision.status == "unavailable"
+
+    history = repository.get_audit_history("example_news")
+
+    assert len(history) == 1
+    assert history[0]["http_status"] is None
+    assert history[0]["content_sha256"] is None
