@@ -38,6 +38,19 @@ def load_source_config(file_path: str | Path) -> list[NewsSource]:
                 f"Source at position {index} must be a mapping."
             )
 
+        # Apply safe defaults for source review statuses.
+        source_data = source_data.copy()
+
+        source_data.setdefault(
+            "robots_review_status",
+            "pending_review",
+        )
+
+        source_data.setdefault(
+            "terms_review_status",
+            "pending_review",
+        )
+
         try:
             source = NewsSource(**source_data)
         except (TypeError, ValueError) as error:

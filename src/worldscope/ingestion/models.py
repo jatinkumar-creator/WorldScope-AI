@@ -27,6 +27,12 @@ ALLOWED_PERMISSION_STATUSES = {
     "rejected",
 }
 
+ALLOWED_REVIEW_STATUSES = {
+    "pending_review",
+    "approved",
+    "rejected",
+}
+
 
 @dataclass
 class NewsSource:
@@ -49,8 +55,12 @@ class NewsSource:
     store_full_text: bool = False
 
     permission_status: str = "pending_review"
+
     robots_check_required: bool = True
     terms_review_required: bool = True
+
+    robots_review_status: str = "pending_review"
+    terms_review_status: str = "pending_review"
 
     tags: list[str] = field(default_factory=list)
 
@@ -102,6 +112,12 @@ class NewsSource:
 
         if self.permission_status not in ALLOWED_PERMISSION_STATUSES:
             raise ValueError("Invalid permission status.")
+
+        if self.robots_review_status not in ALLOWED_REVIEW_STATUSES:
+            raise ValueError("Invalid robots review status.")
+
+        if self.terms_review_status not in ALLOWED_REVIEW_STATUSES:
+            raise ValueError("Invalid terms review status.")
 
         if self.minimum_interval_seconds <= 0:
             raise ValueError("Minimum interval must be positive.")

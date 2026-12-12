@@ -1,7 +1,10 @@
 
 from dataclasses import dataclass
 
-from worldscope.ingestion.models import NewsSource
+from worldscope.ingestion.models import (
+    ALLOWED_METHODS,
+    NewsSource,
+)
 
 
 @dataclass(frozen=True)
@@ -16,7 +19,7 @@ class SourcePolicyValidator:
     """Checks whether a news source is eligible for collection."""
 
     def validate(self, source: NewsSource) -> PolicyDecision:
-        """Validate a news source against basic collection policies."""
+        """Validate a news source against collection policies."""
 
         if not isinstance(source, NewsSource):
             raise TypeError("Expected a NewsSource instance.")
@@ -35,16 +38,22 @@ class SourcePolicyValidator:
                 reason="Source permission is not approved.",
             )
 
-        # Check whether the collection method is supported.
-        supported_methods = {
-            "rss",
-            "api",
-            "scrapy",
-            "httpx",
-            "playwright",
-        }
+        # Check whether robots.txt review is approved.
+        if source.robots_review_status != "approved":
+            return PolicyDecision(
+                allowed=False,
+                reason="Robots.txt review is not approved.",
+            )
 
-        if source.collection_method not in supported_methods:
+        # Check whether Terms of Service review is approved.
+        if source.terms_review_status != "approved":
+            return PolicyDecision(
+                allowed=False,
+                reason="Terms of Service review is not approved.",
+            )
+
+        # Check whether the collection method is supported.
+        if source.collection_method not in ALLOWED_METHODS:
             return PolicyDecision(
                 allowed=False,
                 reason="Unsupported collection method.",
@@ -62,5 +71,5 @@ class SourcePolicyValidator:
 
         return PolicyDecision(
             allowed=True,
-            reason="Source passed basic policy checks.",
+            reason="Source passed all access policy checks.",
         )

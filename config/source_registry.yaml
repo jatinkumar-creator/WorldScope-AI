@@ -9,10 +9,13 @@ sources:
   - source_id: example_news
     name: Example News Publisher
     base_url: https://example.com
+    robots_review_status: pending_review
+    terms_review_status: pending_review
     country: IN
     languages:
       - en
       - hi
+  
 
     collection_method: rss
     enabled: false

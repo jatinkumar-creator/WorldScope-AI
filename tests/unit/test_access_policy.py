@@ -20,6 +20,8 @@ def approved_source():
         languages=["en"],
         enabled=True,
         permission_status="approved",
+        robots_review_status="approved",
+        terms_review_status="approved",
     )
 
 
@@ -27,6 +29,7 @@ def test_approved_source_is_allowed(validator, approved_source):
     decision = validator.validate(approved_source)
 
     assert decision.allowed is True
+    assert decision.reason == "Source passed all access policy checks."
 
 
 def test_disabled_source_is_blocked(validator):
@@ -44,20 +47,49 @@ def test_disabled_source_is_blocked(validator):
     assert "disabled" in decision.reason.lower()
 
 
-def test_unapproved_source_is_blocked(validator):
-    source = NewsSource(
-        source_id="pending_news",
-        name="Pending News",
-        base_url="https://example.com",
-        country="IN",
-        languages=["en"],
-        enabled=False,
-        permission_status="pending_review",
-    )
+def test_unapproved_permission_is_blocked(validator, approved_source):
+    approved_source.permission_status = "pending_review"
 
-    decision = validator.validate(source)
+    decision = validator.validate(approved_source)
 
     assert decision.allowed is False
+    assert "permission" in decision.reason.lower()
+
+
+def test_pending_robots_review_is_blocked(validator, approved_source):
+    approved_source.robots_review_status = "pending_review"
+
+    decision = validator.validate(approved_source)
+
+    assert decision.allowed is False
+    assert "robots.txt" in decision.reason.lower()
+
+
+def test_rejected_robots_review_is_blocked(validator, approved_source):
+    approved_source.robots_review_status = "rejected"
+
+    decision = validator.validate(approved_source)
+
+    assert decision.allowed is False
+    assert "robots.txt" in decision.reason.lower()
+
+
+def test_pending_terms_review_is_blocked(validator, approved_source):
+    approved_source.terms_review_status = "pending_review"
+
+    decision = validator.validate(approved_source)
+
+    assert decision.allowed is False
+    assert "terms of service" in decision.reason.lower()
+
+
+def test_rejected_terms_review_is_blocked(validator, approved_source):
+    approved_source.terms_review_status = "rejected"
+
+    decision = validator.validate(approved_source)
+
+    assert decision.allowed is False
+    assert "terms of service" in decision.reason.lower()
 
 
 def test_invalid_object_is_rejected(validator):
