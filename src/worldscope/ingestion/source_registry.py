@@ -57,3 +57,23 @@ class SourceRegistry:
         """Return the number of registered sources."""
 
         return len(self._sources)
+    
+    def add_sources(self, sources: list[NewsSource]) -> None:
+        """Register multiple sources atomically."""
+
+        pending_sources = {}
+
+        for source in sources:
+            if not isinstance(source, NewsSource):
+                raise TypeError("Every item must be a NewsSource.")
+
+            source_id = source.source_id
+
+            if source_id in self._sources or source_id in pending_sources:
+                raise ValueError(
+                    f"Source '{source_id}' already exists."
+                )
+
+            pending_sources[source_id] = source
+
+        self._sources.update(pending_sources)

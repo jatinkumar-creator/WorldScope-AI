@@ -1,0 +1,33 @@
+
+schema_version: 1
+
+collection_policy:
+  schedule_mode: adaptive
+  retention_mode: metadata_only
+
+sources:
+  - source_id: example_news
+    name: Example News Publisher
+    base_url: https://example.com
+    country: IN
+    languages:
+      - en
+      - hi
+
+    collection_method: rss
+    enabled: false
+
+    schedule_mode: adaptive
+    minimum_interval_seconds: 900
+    maximum_interval_seconds: 21600
+
+    retention_mode: metadata_only
+    store_full_text: false
+
+    permission_status: pending_review
+    robots_check_required: true
+    terms_review_required: true
+
+    tags:
+      - example
+      - template
