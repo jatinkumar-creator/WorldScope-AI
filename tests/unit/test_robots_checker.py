@@ -12,22 +12,19 @@ from worldscope.ingestion.robots_checker import (
 )
 
 
-@pytest.fixture
-def checker():
-    return RobotsChecker()
+def mock_response(content, status=200, url="https://example.com/robots.txt"):
+    """Create a mock HTTP response."""
 
-
-def mock_response(
-    content,
-    url="https://example.com/robots.txt",
-):
     response = BytesIO(content.encode("utf-8"))
-    response.status = 200
+    response.status = status
     response.geturl = lambda: url
+
     return response
 
 
-def test_allowed_url(checker):
+def test_allowed_url():
+    checker = RobotsChecker()
+
     content = "User-agent: *\nAllow: /\n"
 
     with patch(
@@ -46,7 +43,9 @@ def test_allowed_url(checker):
     assert decision.status == "allowed"
 
 
-def test_disallowed_url(checker):
+def test_disallowed_url():
+    checker = RobotsChecker()
+
     content = "User-agent: *\nDisallow: /private\n"
 
     with patch(
@@ -58,26 +57,26 @@ def test_disallowed_url(checker):
 
         decision = checker.check(
             "https://example.com",
-            "https://example.com/private",
+            "https://example.com/private/data",
         )
 
     assert decision.allowed is False
     assert decision.status == "disallowed"
 
 
-def test_http_error_blocks_access(checker):
-    error = HTTPError(
-        "https://example.com/robots.txt",
-        404,
-        "Not Found",
-        {},
-        None,
-    )
+def test_http_error():
+    checker = RobotsChecker()
 
     with patch(
         "worldscope.ingestion.robots_checker.build_opener"
     ) as mock_build_opener:
-        mock_build_opener.return_value.open.side_effect = error
+        mock_build_opener.return_value.open.side_effect = HTTPError(
+            "https://example.com/robots.txt",
+            500,
+            "Server Error",
+            {},
+            None,
+        )
 
         decision = checker.check(
             "https://example.com",
@@ -88,12 +87,14 @@ def test_http_error_blocks_access(checker):
     assert decision.status == "http_error"
 
 
-def test_network_error_blocks_access(checker):
+def test_network_error():
+    checker = RobotsChecker()
+
     with patch(
         "worldscope.ingestion.robots_checker.build_opener"
     ) as mock_build_opener:
-        mock_build_opener.return_value.open.side_effect = (
-            URLError("Connection failed")
+        mock_build_opener.return_value.open.side_effect = URLError(
+            "Connection failed"
         )
 
         decision = checker.check(
@@ -105,16 +106,26 @@ def test_network_error_blocks_access(checker):
     assert decision.status == "unavailable"
 
 
-def test_different_website_is_rejected(checker):
-    with pytest.raises(ValueError):
+def test_different_website_is_rejected():
+    checker = RobotsChecker()
+
+    with pytest.raises(
+        ValueError,
+        match="Target URL must belong",
+    ):
         checker.check(
             "https://example.com",
             "https://another.com/news",
         )
 
 
-def test_empty_target_url_is_rejected(checker):
-    with pytest.raises(ValueError):
+def test_empty_target_url_is_rejected():
+    checker = RobotsChecker()
+
+    with pytest.raises(
+        ValueError,
+        match="Target URL cannot be empty",
+    ):
         checker.check(
             "https://example.com",
             "",
@@ -123,7 +134,10 @@ def test_empty_target_url_is_rejected(checker):
 
 def test_cross_origin_redirect_is_rejected():
     handler = SameOriginRedirectHandler()
-    request = Request("https://example.com/robots.txt")
+
+    request = Request(
+        "https://example.com/robots.txt"
+    )
 
     result = handler.redirect_request(
         request,
@@ -139,34 +153,39 @@ def test_cross_origin_redirect_is_rejected():
 
 def test_same_origin_redirect_is_allowed():
     handler = SameOriginRedirectHandler()
-    request = Request("https://example.com/robots.txt")
+
+    request = Request(
+        "https://example.com/robots.txt"
+    )
 
     result = handler.redirect_request(
         request,
         None,
-        301,
-        "Moved Permanently",
-        {},
-        "https://example.com/new-robots.txt",
-    )
-
-    assert result is not None
-    assert result.full_url == "https://example.com/new-robots.txt"
-
-
-def test_redirect_rejection_blocks_access(checker):
-    error = HTTPError(
-        "https://example.com/robots.txt",
         302,
         "Found",
         {},
-        None,
+        "https://example.com/security/robots.txt",
     )
+
+    assert result is not None
+    assert result.full_url == (
+        "https://example.com/security/robots.txt"
+    )
+
+
+def test_redirect_rejection_blocks_access():
+    checker = RobotsChecker()
 
     with patch(
         "worldscope.ingestion.robots_checker.build_opener"
     ) as mock_build_opener:
-        mock_build_opener.return_value.open.side_effect = error
+        mock_build_opener.return_value.open.side_effect = HTTPError(
+            "https://example.com/robots.txt",
+            302,
+            "Redirect",
+            {},
+            None,
+        )
 
         decision = checker.check(
             "https://example.com",
@@ -177,25 +196,52 @@ def test_redirect_rejection_blocks_access(checker):
     assert decision.status == "redirect_rejected"
 
 
-def test_custom_timeout_is_supported():
+def test_custom_timeout_is_used():
     checker = RobotsChecker(timeout=5)
 
-    assert checker.timeout == 5
+    content = "User-agent: *\nAllow: /\n"
+
+    with patch(
+        "worldscope.ingestion.robots_checker.build_opener"
+    ) as mock_build_opener:
+        mock_build_opener.return_value.open.return_value = (
+            mock_response(content)
+        )
+
+        checker.check(
+            "https://example.com",
+            "https://example.com/news",
+        )
+
+    mock_build_opener.return_value.open.assert_called_once()
+
+    _, kwargs = mock_build_opener.return_value.open.call_args
+
+    assert kwargs["timeout"] == 5
 
 
 def test_invalid_timeout_is_rejected():
-    with pytest.raises(ValueError):
+    with pytest.raises(
+        ValueError,
+        match="Timeout must be a positive integer",
+    ):
         RobotsChecker(timeout=0)
 
 
 def test_invalid_user_agent_is_rejected():
-    with pytest.raises(ValueError):
-        RobotsChecker(user_agent="")
+    with pytest.raises(
+        ValueError,
+        match="User agent cannot be empty",
+    ):
+        RobotsChecker(user_agent=" ")
 
 
-def test_different_origin_redirect_is_rejected_by_handler():
+def test_cross_scheme_redirect_is_rejected():
     handler = SameOriginRedirectHandler()
-    request = Request("https://example.com/robots.txt")
+
+    request = Request(
+        "https://example.com/robots.txt"
+    )
 
     result = handler.redirect_request(
         request,
@@ -209,8 +255,9 @@ def test_different_origin_redirect_is_rejected_by_handler():
     assert result is None
 
 
-def test_cache_reuses_rules_for_repeated_requests():
-    checker = RobotsChecker(cache_ttl_seconds=3600)
+def test_cache_reuses_robots_rules():
+    checker = RobotsChecker()
+
     content = "User-agent: *\nAllow: /\n"
 
     with patch(
@@ -227,16 +274,20 @@ def test_cache_reuses_rules_for_repeated_requests():
 
         second = checker.check(
             "https://example.com",
-            "https://example.com/sports",
+            "https://example.com/world",
         )
 
     assert first.allowed is True
     assert second.allowed is True
-    assert mock_build_opener.return_value.open.call_count == 1
+
+    assert (
+        mock_build_opener.return_value.open.call_count == 1
+    )
 
 
 def test_expired_cache_is_refreshed():
     checker = RobotsChecker(cache_ttl_seconds=3600)
+
     content = "User-agent: *\nAllow: /\n"
 
     with patch(
@@ -251,39 +302,46 @@ def test_expired_cache_is_refreshed():
             "https://example.com/news",
         )
 
-        origin = checker._get_origin("https://example.com")
+        origin = checker._get_origin(
+            "https://example.com"
+        )
 
-        # Simulate an expired cache entry.
-        parser, _ = checker._cache[origin]
-        checker._cache[origin] = (parser, 0)
+        # The updated cache contains five values.
+        parser, _, status, content_hash, robots_url = (
+            checker._cache[origin]
+        )
+
+        # Set the expiration time to zero.
+        checker._cache[origin] = (
+            parser,
+            0,
+            status,
+            content_hash,
+            robots_url,
+        )
 
         second = checker.check(
             "https://example.com",
-            "https://example.com/sports",
+            "https://example.com/world",
         )
 
     assert first.allowed is True
     assert second.allowed is True
-    assert mock_build_opener.return_value.open.call_count == 2
+
+    assert (
+        mock_build_opener.return_value.open.call_count == 2
+    )
 
 
 def test_failed_fetch_is_not_cached():
     checker = RobotsChecker()
-    error = HTTPError(
-        "https://example.com/robots.txt",
-        404,
-        "Not Found",
-        {},
-        None,
-    )
 
     with patch(
         "worldscope.ingestion.robots_checker.build_opener"
     ) as mock_build_opener:
-        mock_build_opener.return_value.open.side_effect = [
-            error,
-            error,
-        ]
+        mock_build_opener.return_value.open.side_effect = URLError(
+            "Connection failed"
+        )
 
         first = checker.check(
             "https://example.com",
@@ -292,14 +350,186 @@ def test_failed_fetch_is_not_cached():
 
         second = checker.check(
             "https://example.com",
-            "https://example.com/news",
+            "https://example.com/world",
         )
 
-    assert first.status == "http_error"
-    assert second.status == "http_error"
-    assert mock_build_opener.return_value.open.call_count == 2
+    assert first.status == "unavailable"
+    assert second.status == "unavailable"
+
+    assert (
+        mock_build_opener.return_value.open.call_count == 2
+    )
 
 
 def test_invalid_cache_ttl_is_rejected():
-    with pytest.raises(ValueError):
+    with pytest.raises(
+        ValueError,
+        match="Cache TTL must be a positive integer",
+    ):
         RobotsChecker(cache_ttl_seconds=0)
+
+
+# ---------------------------------------------------------
+# Robots Audit Integration Tests
+# ---------------------------------------------------------
+
+
+def test_allowed_decision_contains_audit_record():
+    checker = RobotsChecker()
+
+    content = "User-agent: *\nAllow: /\n"
+
+    with patch(
+        "worldscope.ingestion.robots_checker.build_opener"
+    ) as mock_build_opener:
+        mock_build_opener.return_value.open.return_value = (
+            mock_response(content)
+        )
+
+        decision = checker.check(
+            "https://example.com",
+            "https://example.com/news",
+            source_id="example_news",
+        )
+
+    assert decision.allowed is True
+    assert decision.audit_record is not None
+
+    assert decision.audit_record.source_id == "example_news"
+    assert decision.audit_record.http_status == 200
+
+    assert len(
+        decision.audit_record.content_sha256
+    ) == 64
+
+    assert (
+        decision.audit_record.robots_url
+        == "https://example.com/robots.txt"
+    )
+
+    assert (
+        decision.audit_record.review_status
+        == "pending_review"
+    )
+
+
+def test_cache_hit_creates_a_new_audit_timestamp():
+    checker = RobotsChecker()
+
+    content = "User-agent: *\nAllow: /\n"
+
+    with patch(
+        "worldscope.ingestion.robots_checker.build_opener"
+    ) as mock_build_opener:
+        mock_build_opener.return_value.open.side_effect = (
+            lambda *args, **kwargs: mock_response(content)
+        )
+
+        first_decision = checker.check(
+            "https://example.com",
+            "https://example.com/news",
+        )
+
+        second_decision = checker.check(
+            "https://example.com",
+            "https://example.com/world",
+        )
+
+    first_audit = first_decision.audit_record
+    second_audit = second_decision.audit_record
+
+    assert first_audit is not None
+    assert second_audit is not None
+
+    assert (
+        first_audit.checked_at_utc
+        <= second_audit.checked_at_utc
+    )
+
+    assert (
+        first_audit.content_sha256
+        == second_audit.content_sha256
+    )
+
+    assert (
+        mock_build_opener.return_value.open.call_count == 1
+    )
+
+
+def test_http_error_contains_audit_record():
+    checker = RobotsChecker()
+
+    with patch(
+        "worldscope.ingestion.robots_checker.build_opener"
+    ) as mock_build_opener:
+        mock_build_opener.return_value.open.side_effect = HTTPError(
+            "https://example.com/robots.txt",
+            500,
+            "Server Error",
+            {},
+            None,
+        )
+
+        decision = checker.check(
+            "https://example.com",
+            "https://example.com/news",
+            source_id="example_news",
+        )
+
+    assert decision.allowed is False
+    assert decision.status == "http_error"
+    assert decision.audit_record is not None
+    assert decision.audit_record.source_id == "example_news"
+    assert decision.audit_record.http_status == 500
+    assert decision.audit_record.content_sha256 is None
+
+
+def test_redirect_rejection_contains_audit_record():
+    checker = RobotsChecker()
+
+    with patch(
+        "worldscope.ingestion.robots_checker.build_opener"
+    ) as mock_build_opener:
+        mock_build_opener.return_value.open.side_effect = HTTPError(
+            "https://example.com/robots.txt",
+            302,
+            "Redirect",
+            {},
+            None,
+        )
+
+        decision = checker.check(
+            "https://example.com",
+            "https://example.com/news",
+            source_id="example_news",
+        )
+
+    assert decision.allowed is False
+    assert decision.status == "redirect_rejected"
+    assert decision.audit_record is not None
+    assert decision.audit_record.http_status == 302
+    assert decision.audit_record.content_sha256 is None
+
+
+def test_network_error_contains_audit_record():
+    checker = RobotsChecker()
+
+    with patch(
+        "worldscope.ingestion.robots_checker.build_opener"
+    ) as mock_build_opener:
+        mock_build_opener.return_value.open.side_effect = URLError(
+            "Connection failed"
+        )
+
+        decision = checker.check(
+            "https://example.com",
+            "https://example.com/news",
+            source_id="example_news",
+        )
+
+    assert decision.allowed is False
+    assert decision.status == "unavailable"
+    assert decision.audit_record is not None
+    assert decision.audit_record.source_id == "example_news"
+    assert decision.audit_record.http_status is None
+    assert decision.audit_record.content_sha256 is None

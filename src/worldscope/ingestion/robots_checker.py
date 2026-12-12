@@ -1,4 +1,5 @@
 
+import hashlib
 from dataclasses import dataclass
 from time import monotonic
 from urllib.error import HTTPError, URLError
@@ -9,6 +10,11 @@ from urllib.request import (
     build_opener,
 )
 from urllib.robotparser import RobotFileParser
+
+from worldscope.ingestion.robots_audit import (
+    RobotsAuditRecord,
+    create_audit_timestamp,
+)
 
 WORLD_SCOPE_USER_AGENT = (
     "WorldScopeBot/0.1 "
@@ -25,6 +31,7 @@ class RobotsDecision:
     allowed: bool
     status: str
     reason: str
+    audit_record: RobotsAuditRecord | None = None
 
 
 class SameOriginRedirectHandler(HTTPRedirectHandler):
@@ -39,9 +46,7 @@ class SameOriginRedirectHandler(HTTPRedirectHandler):
         headers,
         new_url,
     ):
-        original_origin = RobotsChecker._get_origin(
-            request.full_url
-        )
+        original_origin = RobotsChecker._get_origin(request.full_url)
         redirect_origin = RobotsChecker._get_origin(new_url)
 
         if original_origin != redirect_origin:
@@ -88,7 +93,15 @@ class RobotsChecker:
         self.cache_ttl_seconds = cache_ttl_seconds
 
         # Cache format:
-        # {origin: (parsed_robots_rules, expiration_time)}
+        # {
+        #   origin: (
+        #       parsed_rules,
+        #       expiration_time,
+        #       http_status,
+        #       content_hash,
+        #       robots_url
+        #   )
+        # }
         self._cache = {}
 
     @staticmethod
@@ -106,40 +119,51 @@ class RobotsChecker:
             port,
         )
 
+    @staticmethod
+    def _get_robots_url(website_url: str) -> str:
+        """Build the robots.txt URL for a website."""
+
+        website = urlparse(website_url)
+
+        return f"{website.scheme}://{website.netloc}/robots.txt"
+
     def _get_cached_parser(self, origin: tuple):
-        """Return cached robots rules if they have not expired."""
+        """Return cached robots rules and metadata if valid."""
 
         cached_entry = self._cache.get(origin)
 
         if cached_entry is None:
             return None
 
-        parser, expires_at = cached_entry
+        parser, expires_at, status, content_hash, robots_url = cached_entry
 
         if monotonic() >= expires_at:
             del self._cache[origin]
             return None
 
-        return parser
+        return parser, status, content_hash, robots_url
 
     def _fetch_robots(
         self,
         website_url: str,
-    ) -> tuple[RobotFileParser | None, RobotsDecision | None]:
-        """Fetch and parse robots.txt, caching successful responses."""
+    ) -> tuple[RobotFileParser | None, RobotsDecision | None, dict]:
+        """Fetch robots.txt and cache successful responses."""
 
         origin = self._get_origin(website_url)
+        robots_url = self._get_robots_url(website_url)
 
-        cached_parser = self._get_cached_parser(origin)
+        cached_entry = self._get_cached_parser(origin)
 
-        if cached_parser is not None:
-            return cached_parser, None
+        if cached_entry is not None:
+            parser, status, content_hash, cached_url = cached_entry
 
-        website = urlparse(website_url)
+            metadata = {
+                "robots_url": cached_url,
+                "http_status": status,
+                "content_sha256": content_hash,
+            }
 
-        robots_url = (
-            f"{website.scheme}://{website.netloc}/robots.txt"
-        )
+            return parser, None, metadata
 
         request = Request(
             robots_url,
@@ -157,63 +181,119 @@ class RobotsChecker:
                 final_url = response.geturl()
 
                 if status_code != 200:
+                    metadata = {
+                        "robots_url": robots_url,
+                        "http_status": status_code,
+                        "content_sha256": None,
+                    }
+
                     return None, RobotsDecision(
                         allowed=False,
                         status="http_error",
                         reason=f"Unexpected HTTP status: {status_code}.",
-                    )
+                    ), metadata
 
                 if self._get_origin(final_url) != origin:
+                    metadata = {
+                        "robots_url": robots_url,
+                        "http_status": status_code,
+                        "content_sha256": None,
+                    }
+
                     return None, RobotsDecision(
                         allowed=False,
                         status="redirect_rejected",
                         reason=(
                             "robots.txt redirected to a different origin."
                         ),
-                    )
+                    ), metadata
 
-                content = response.read().decode(
-                    "utf-8",
-                    errors="replace",
-                )
+                content = response.read()
 
         except HTTPError as error:
             if error.code in {301, 302, 303, 307, 308}:
-                return None, RobotsDecision(
-                    allowed=False,
-                    status="redirect_rejected",
-                    reason="robots.txt redirect was rejected.",
-                )
+                status = "redirect_rejected"
+                reason = "robots.txt redirect was rejected."
+            else:
+                status = "http_error"
+                reason = f"robots.txt returned HTTP {error.code}."
+
+            metadata = {
+                "robots_url": robots_url,
+                "http_status": error.code,
+                "content_sha256": None,
+            }
 
             return None, RobotsDecision(
                 allowed=False,
-                status="http_error",
-                reason=f"robots.txt returned HTTP {error.code}.",
-            )
+                status=status,
+                reason=reason,
+            ), metadata
 
         except (TimeoutError, URLError, OSError) as error:
+            metadata = {
+                "robots_url": robots_url,
+                "http_status": None,
+                "content_sha256": None,
+            }
+
             return None, RobotsDecision(
                 allowed=False,
                 status="unavailable",
                 reason=f"Could not retrieve robots.txt: {error}.",
-            )
+            ), metadata
+
+        content_hash = hashlib.sha256(content).hexdigest()
 
         parser = RobotFileParser()
         parser.set_url(robots_url)
-        parser.parse(content.splitlines())
+        parser.parse(
+            content.decode(
+                "utf-8",
+                errors="replace",
+            ).splitlines()
+        )
 
         expires_at = monotonic() + self.cache_ttl_seconds
 
-        self._cache[origin] = (parser, expires_at)
+        self._cache[origin] = (
+            parser,
+            expires_at,
+            status_code,
+            content_hash,
+            robots_url,
+        )
 
-        return parser, None
+        metadata = {
+            "robots_url": robots_url,
+            "http_status": status_code,
+            "content_sha256": content_hash,
+        }
+
+        return parser, None, metadata
+
+    def _create_audit_record(
+        self,
+        source_id: str,
+        metadata: dict,
+    ) -> RobotsAuditRecord:
+        """Create an audit record for a robots.txt check."""
+
+        return RobotsAuditRecord(
+            source_id=source_id,
+            robots_url=metadata["robots_url"],
+            checked_at_utc=create_audit_timestamp(),
+            http_status=metadata["http_status"],
+            content_sha256=metadata["content_sha256"],
+        )
 
     def check(
         self,
         website_url: str,
         target_url: str,
+        source_id: str | None = None,
     ) -> RobotsDecision:
-        """Check whether a crawler can access a target URL."""
+        """Check access and attach an audit record to the decision."""
 
         if not isinstance(website_url, str) or not website_url.strip():
             raise ValueError("Website URL cannot be empty.")
@@ -247,10 +327,29 @@ class RobotsChecker:
                 "Target URL must belong to the supplied website."
             )
 
-        parser, error_decision = self._fetch_robots(website_url)
+        # Until the source registry is connected, use the hostname
+        # as a fallback identifier.
+        audit_source_id = source_id or website.hostname
+
+        if not isinstance(audit_source_id, str) or not audit_source_id.strip():
+            raise ValueError("Source ID cannot be empty.")
+
+        parser, error_decision, metadata = self._fetch_robots(
+            website_url
+        )
+
+        audit_record = self._create_audit_record(
+            audit_source_id,
+            metadata,
+        )
 
         if error_decision is not None:
-            return error_decision
+            return RobotsDecision(
+                allowed=error_decision.allowed,
+                status=error_decision.status,
+                reason=error_decision.reason,
+                audit_record=audit_record,
+            )
 
         allowed = parser.can_fetch(
             self.user_agent,
@@ -262,10 +361,12 @@ class RobotsChecker:
                 allowed=False,
                 status="disallowed",
                 reason="robots.txt rules disallow this URL.",
+                audit_record=audit_record,
             )
 
         return RobotsDecision(
             allowed=True,
             status="allowed",
             reason="robots.txt rules allow this URL.",
+            audit_record=audit_record,
         )
