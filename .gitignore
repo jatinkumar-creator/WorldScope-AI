@@ -1,4 +1,25 @@
+# Python environments
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+
+# Testing
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Environment secrets
+.env
+.env.*
+
+# IDE
+.vscode/
+
+# Logs
+*.log
 # Byte-compiled / optimized / DLL files
+
 __pycache__/
 *.py[codz]
 *$py.class
@@ -221,3 +242,4 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
