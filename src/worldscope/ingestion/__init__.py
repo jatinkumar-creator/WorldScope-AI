@@ -1,0 +1,1 @@
+"""WorldScope AI news ingestion package."""
