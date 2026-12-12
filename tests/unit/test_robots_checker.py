@@ -27,12 +27,8 @@ def mock_response(
     return response
 
 
-
 def test_allowed_url(checker):
-    content = """
-User-agent: *
-Allow: /
-"""
+    content = "User-agent: *\nAllow: /\n"
 
     with patch(
         "worldscope.ingestion.robots_checker.build_opener"
@@ -50,12 +46,8 @@ Allow: /
     assert decision.status == "allowed"
 
 
-
 def test_disallowed_url(checker):
-    content = """
-User-agent: *
-Disallow: /private
-"""
+    content = "User-agent: *\nDisallow: /private\n"
 
     with patch(
         "worldscope.ingestion.robots_checker.build_opener"
@@ -131,10 +123,7 @@ def test_empty_target_url_is_rejected(checker):
 
 def test_cross_origin_redirect_is_rejected():
     handler = SameOriginRedirectHandler()
-
-    request = Request(
-        "https://example.com/robots.txt"
-    )
+    request = Request("https://example.com/robots.txt")
 
     result = handler.redirect_request(
         request,
@@ -150,10 +139,7 @@ def test_cross_origin_redirect_is_rejected():
 
 def test_same_origin_redirect_is_allowed():
     handler = SameOriginRedirectHandler()
-
-    request = Request(
-        "https://example.com/robots.txt"
-    )
+    request = Request("https://example.com/robots.txt")
 
     result = handler.redirect_request(
         request,
@@ -209,10 +195,7 @@ def test_invalid_user_agent_is_rejected():
 
 def test_different_origin_redirect_is_rejected_by_handler():
     handler = SameOriginRedirectHandler()
-
-    request = Request(
-        "https://example.com/robots.txt"
-    )
+    request = Request("https://example.com/robots.txt")
 
     result = handler.redirect_request(
         request,
@@ -224,3 +207,99 @@ def test_different_origin_redirect_is_rejected_by_handler():
     )
 
     assert result is None
+
+
+def test_cache_reuses_rules_for_repeated_requests():
+    checker = RobotsChecker(cache_ttl_seconds=3600)
+    content = "User-agent: *\nAllow: /\n"
+
+    with patch(
+        "worldscope.ingestion.robots_checker.build_opener"
+    ) as mock_build_opener:
+        mock_build_opener.return_value.open.side_effect = (
+            lambda *args, **kwargs: mock_response(content)
+        )
+
+        first = checker.check(
+            "https://example.com",
+            "https://example.com/news",
+        )
+
+        second = checker.check(
+            "https://example.com",
+            "https://example.com/sports",
+        )
+
+    assert first.allowed is True
+    assert second.allowed is True
+    assert mock_build_opener.return_value.open.call_count == 1
+
+
+def test_expired_cache_is_refreshed():
+    checker = RobotsChecker(cache_ttl_seconds=3600)
+    content = "User-agent: *\nAllow: /\n"
+
+    with patch(
+        "worldscope.ingestion.robots_checker.build_opener"
+    ) as mock_build_opener:
+        mock_build_opener.return_value.open.side_effect = (
+            lambda *args, **kwargs: mock_response(content)
+        )
+
+        first = checker.check(
+            "https://example.com",
+            "https://example.com/news",
+        )
+
+        origin = checker._get_origin("https://example.com")
+
+        # Simulate an expired cache entry.
+        parser, _ = checker._cache[origin]
+        checker._cache[origin] = (parser, 0)
+
+        second = checker.check(
+            "https://example.com",
+            "https://example.com/sports",
+        )
+
+    assert first.allowed is True
+    assert second.allowed is True
+    assert mock_build_opener.return_value.open.call_count == 2
+
+
+def test_failed_fetch_is_not_cached():
+    checker = RobotsChecker()
+    error = HTTPError(
+        "https://example.com/robots.txt",
+        404,
+        "Not Found",
+        {},
+        None,
+    )
+
+    with patch(
+        "worldscope.ingestion.robots_checker.build_opener"
+    ) as mock_build_opener:
+        mock_build_opener.return_value.open.side_effect = [
+            error,
+            error,
+        ]
+
+        first = checker.check(
+            "https://example.com",
+            "https://example.com/news",
+        )
+
+        second = checker.check(
+            "https://example.com",
+            "https://example.com/news",
+        )
+
+    assert first.status == "http_error"
+    assert second.status == "http_error"
+    assert mock_build_opener.return_value.open.call_count == 2
+
+
+def test_invalid_cache_ttl_is_rejected():
+    with pytest.raises(ValueError):
+        RobotsChecker(cache_ttl_seconds=0)
