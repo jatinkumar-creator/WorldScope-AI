@@ -1,0 +1,224 @@
+
+from unittest.mock import Mock
+
+import pytest
+
+from worldscope.ingestion.access_policy import (
+    PolicyDecision,
+    SourcePolicyValidator,
+)
+from worldscope.ingestion.rss.collection_service import (
+    CollectionPolicyError,
+    FeedCollectionError,
+    RSSCollectionService,
+)
+from worldscope.ingestion.rss.feed_fetcher import (
+    FeedFetchError,
+    SecureRSSFeedFetcher,
+)
+from worldscope.ingestion.rss.feed_registry import RSSFeedRegistry
+from worldscope.ingestion.rss.models import RSSArticle, RSSFeed
+from worldscope.ingestion.source_registry import SourceRegistry
+
+
+@pytest.fixture
+def collection_setup():
+    """Create a collection service with controlled dependencies."""
+
+    feed_registry = RSSFeedRegistry()
+    source_registry = SourceRegistry()
+
+    policy_validator = SourcePolicyValidator()
+    policy_validator.validate = Mock(
+        return_value=PolicyDecision(
+            allowed=True,
+            reason="Source passed all access policy checks.",
+        )
+    )
+
+    fetcher = SecureRSSFeedFetcher()
+    fetcher.fetch_articles = Mock(return_value=[])
+
+    feed = RSSFeed(
+        source_id="example-news",
+        feed_url="https://example.com/rss.xml",
+        enabled=True,
+        feed_id="example-feed",
+    )
+
+    feed_registry.add_feed(feed)
+
+    source = Mock()
+    source_registry.get_source = Mock(return_value=source)
+
+    service = RSSCollectionService(
+        feed_registry=feed_registry,
+        source_registry=source_registry,
+        policy_validator=policy_validator,
+        fetcher=fetcher,
+    )
+
+    return {
+        "service": service,
+        "feed": feed,
+        "feed_registry": feed_registry,
+        "source_registry": source_registry,
+        "policy_validator": policy_validator,
+        "fetcher": fetcher,
+    }
+
+
+def test_collection_service_returns_articles(collection_setup):
+    """Return articles produced by the secure fetcher."""
+
+    expected_articles = [
+        RSSArticle(
+            source_id="example-news",
+            title="Example news article",
+            article_url="https://example.com/article",
+        )
+    ]
+
+    collection_setup["fetcher"].fetch_articles.return_value = (
+        expected_articles
+    )
+
+    articles = collection_setup["service"].collect_feed("example-feed")
+
+    assert articles == expected_articles
+
+
+def test_collection_service_retrieves_registered_feed(collection_setup):
+    """Retrieve the requested feed from the feed registry."""
+
+    service = collection_setup["service"]
+    feed_registry = collection_setup["feed_registry"]
+
+    service.collect_feed("example-feed")
+
+    feed_registry.get_feed = Mock(
+        wraps=feed_registry.get_feed
+    )
+
+    service.collect_feed("example-feed")
+
+    feed_registry.get_feed.assert_called_with("example-feed")
+
+
+def test_collection_service_rejects_empty_feed_id(collection_setup):
+    """Reject an empty feed ID."""
+
+    with pytest.raises(ValueError, match="Feed ID cannot be empty"):
+        collection_setup["service"].collect_feed("")
+
+
+def test_collection_service_rejects_non_string_feed_id(collection_setup):
+    """Reject a feed ID that is not a string."""
+
+    with pytest.raises(ValueError, match="Feed ID cannot be empty"):
+        collection_setup["service"].collect_feed(None)
+
+
+def test_collection_service_rejects_disabled_feed(collection_setup):
+    """Do not collect a disabled feed."""
+
+    disabled_feed = RSSFeed(
+        source_id="example-news",
+        feed_url="https://example.com/rss.xml",
+        enabled=False,
+        feed_id="disabled-feed",
+    )
+
+    collection_setup["feed_registry"].add_feed(disabled_feed)
+
+    with pytest.raises(
+        FeedCollectionError,
+        match="RSS feed is disabled",
+    ):
+        collection_setup["service"].collect_feed("disabled-feed")
+
+    collection_setup["source_registry"].get_source.assert_not_called()
+    collection_setup["fetcher"].fetch_articles.assert_not_called()
+
+
+def test_collection_service_retrieves_registered_source(collection_setup):
+    """Retrieve the publisher associated with the feed."""
+
+    service = collection_setup["service"]
+    source_registry = collection_setup["source_registry"]
+
+    service.collect_feed("example-feed")
+
+    source_registry.get_source.assert_called_once_with("example-news")
+
+
+def test_collection_service_validates_source_policy(collection_setup):
+    """Validate publisher collection permissions."""
+
+    service = collection_setup["service"]
+    policy_validator = collection_setup["policy_validator"]
+
+    service.collect_feed("example-feed")
+
+    policy_validator.validate.assert_called_once()
+
+
+def test_collection_service_rejects_denied_policy(collection_setup):
+    """Do not fetch a feed when publisher policy validation fails."""
+
+    collection_setup["policy_validator"].validate.return_value = (
+        PolicyDecision(
+            allowed=False,
+            reason="Source permission is not approved.",
+        )
+    )
+
+    with pytest.raises(
+        CollectionPolicyError,
+        match="Source permission is not approved",
+    ):
+        collection_setup["service"].collect_feed("example-feed")
+
+    collection_setup["fetcher"].fetch_articles.assert_not_called()
+
+
+def test_collection_service_fetches_feed_articles(collection_setup):
+    """Pass the registered feed to the secure fetcher."""
+
+    service = collection_setup["service"]
+    fetcher = collection_setup["fetcher"]
+
+    service.collect_feed("example-feed")
+
+    fetcher.fetch_articles.assert_called_once_with(
+        collection_setup["feed"]
+    )
+
+
+def test_collection_service_converts_fetch_error(collection_setup):
+    """Convert FeedFetchError into FeedCollectionError."""
+
+    collection_setup["fetcher"].fetch_articles.side_effect = (
+        FeedFetchError("Network unavailable")
+    )
+
+    with pytest.raises(
+        FeedCollectionError,
+        match="Unable to collect feed",
+    ):
+        collection_setup["service"].collect_feed("example-feed")
+
+
+def test_collection_service_preserves_fetch_error_as_cause(
+    collection_setup,
+):
+    """Preserve the original fetch error as the exception cause."""
+
+    collection_setup["fetcher"].fetch_articles.side_effect = (
+        FeedFetchError("Network unavailable")
+    )
+
+    with pytest.raises(FeedCollectionError) as error:
+        collection_setup["service"].collect_feed("example-feed")
+
+    assert isinstance(error.value.__cause__, FeedFetchError)
