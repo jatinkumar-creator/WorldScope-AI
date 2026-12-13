@@ -3,6 +3,7 @@ from unittest.mock import Mock
 
 import pytest
 
+from worldscope.database.article_repository import ArticleRepository
 from worldscope.ingestion.access_policy import (
     PolicyDecision,
     SourcePolicyValidator,
@@ -351,3 +352,75 @@ def test_collection_service_can_reset_deduplication(collection_setup):
 
     assert first_result == [article]
     assert second_result == [article]
+
+def test_collection_service_persists_articles(collection_setup, tmp_path):
+    """Persist collected article metadata in the SQLite database."""
+
+    repository = ArticleRepository(tmp_path / "test_worldscope.db")
+
+    service = RSSCollectionService(
+        feed_registry=collection_setup["feed_registry"],
+        source_registry=collection_setup["source_registry"],
+        policy_validator=collection_setup["policy_validator"],
+        fetcher=collection_setup["fetcher"],
+        article_repository=repository,
+    )
+
+    article = RSSArticle(
+        source_id="example-news",
+        title="SQLite persistence test",
+        article_url="https://example.com/news/persistence-test",
+    )
+
+    collection_setup["fetcher"].fetch_articles.return_value = [article]
+
+    collected_articles = service.collect_feed("example-feed")
+
+    saved_articles = repository.get_articles_by_source("example-news")
+
+    assert collected_articles == [article]
+    assert repository.get_article_count() == 1
+    assert len(saved_articles) == 1
+    assert saved_articles[0]["title"] == "SQLite persistence test"
+    assert (
+        saved_articles[0]["article_url"]
+        == "https://example.com/news/persistence-test"
+    )
+
+
+def test_collection_service_prevents_duplicate_database_records(
+    collection_setup,
+    tmp_path,
+):
+    """Prevent duplicate records even after in-memory deduplication resets."""
+
+    repository = ArticleRepository(tmp_path / "test_worldscope.db")
+
+    service = RSSCollectionService(
+        feed_registry=collection_setup["feed_registry"],
+        source_registry=collection_setup["source_registry"],
+        policy_validator=collection_setup["policy_validator"],
+        fetcher=collection_setup["fetcher"],
+        article_repository=repository,
+    )
+
+    article = RSSArticle(
+        source_id="example-news",
+        title="Duplicate persistence test",
+        article_url="https://example.com/news/duplicate-test",
+    )
+
+    collection_setup["fetcher"].fetch_articles.return_value = [article]
+
+    first_result = service.collect_feed("example-feed")
+
+    # Simulate a later collection cycle with a fresh deduplication state.
+    service.deduplicator.reset()
+
+    second_result = service.collect_feed("example-feed")
+
+    assert first_result == [article]
+    assert second_result == [article]
+
+    # The repository must still contain only one database record.
+    assert repository.get_article_count() == 1

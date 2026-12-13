@@ -1,4 +1,8 @@
 
+from datetime import UTC, datetime
+
+from worldscope.database.article_models import StoredArticle
+from worldscope.database.article_repository import ArticleRepository
 from worldscope.ingestion.access_policy import SourcePolicyValidator
 from worldscope.ingestion.rss.deduplication import ArticleDeduplicator
 from worldscope.ingestion.rss.feed_fetcher import (
@@ -19,7 +23,7 @@ class CollectionPolicyError(FeedCollectionError):
 
 
 class RSSCollectionService:
-    """Coordinates policy validation and secure RSS feed collection."""
+    """Coordinates RSS collection, deduplication, and persistence."""
 
     def __init__(
         self,
@@ -28,6 +32,7 @@ class RSSCollectionService:
         policy_validator: SourcePolicyValidator,
         fetcher: SecureRSSFeedFetcher,
         deduplicator: ArticleDeduplicator | None = None,
+        article_repository: ArticleRepository | None = None,
     ):
         if not isinstance(feed_registry, RSSFeedRegistry):
             raise TypeError("feed_registry must be an RSSFeedRegistry.")
@@ -53,18 +58,29 @@ class RSSCollectionService:
                 "deduplicator must be an ArticleDeduplicator or None."
             )
 
+        if article_repository is not None and not isinstance(
+            article_repository,
+            ArticleRepository,
+        ):
+            raise TypeError(
+                "article_repository must be an ArticleRepository or None."
+            )
+
         self.feed_registry = feed_registry
         self.source_registry = source_registry
         self.policy_validator = policy_validator
         self.fetcher = fetcher
+
         self.deduplicator = (
             deduplicator
             if deduplicator is not None
             else ArticleDeduplicator()
         )
 
+        self.article_repository = article_repository
+
     def collect_feed(self, feed_id: str) -> list[RSSArticle]:
-        """Collect unique articles from a registered and approved RSS feed."""
+        """Collect, deduplicate, and optionally persist RSS articles."""
 
         if not isinstance(feed_id, str) or not feed_id.strip():
             raise ValueError("Feed ID cannot be empty.")
@@ -72,20 +88,20 @@ class RSSCollectionService:
         # Step 1: Retrieve the registered feed.
         feed: RSSFeed = self.feed_registry.get_feed(feed_id.strip())
 
-        # Step 2: Reject disabled feeds before any network request.
+        # Step 2: Reject disabled feeds.
         if not feed.enabled:
             raise FeedCollectionError("The RSS feed is disabled.")
 
-        # Step 3: Retrieve the publisher associated with the feed.
+        # Step 3: Retrieve the publisher.
         source = self.source_registry.get_source(feed.source_id)
 
-        # Step 4: Validate the publisher's collection permissions.
+        # Step 4: Validate publisher collection permissions.
         decision = self.policy_validator.validate(source)
 
         if not decision.allowed:
             raise CollectionPolicyError(decision.reason)
 
-        # Step 5: Fetch and parse the feed using the secure fetcher.
+        # Step 5: Fetch and parse RSS articles securely.
         try:
             articles = self.fetcher.fetch_articles(feed)
         except FeedFetchError as error:
@@ -93,12 +109,36 @@ class RSSCollectionService:
                 f"Unable to collect feed '{feed_id}': {error}"
             ) from error
 
-        # Step 6: Remove articles whose normalized URLs were already seen.
-        unique_articles = [
-            article
-            for article in articles
-            if not self.deduplicator.is_duplicate(article.article_url)
-        ]
+        # Step 6: Filter duplicate article URLs.
+        unique_articles = []
 
-        # Step 7: Return only unique article metadata.
+        for article in articles:
+            if self.deduplicator.is_duplicate(article.article_url):
+                continue
+
+            unique_articles.append(article)
+
+        # Step 7: Persist unique article metadata when configured.
+        if self.article_repository is not None:
+            for article in unique_articles:
+                stored_article = StoredArticle(
+                    source_id=article.source_id,
+                    title=article.title,
+                    article_url=article.article_url,
+                    normalized_url=(
+                        self.deduplicator.normalize_url(
+                            article.article_url
+                        )
+                    ),
+                    published_at_utc=article.published_at,
+                    author=article.author,
+                    summary=article.summary,
+                    collected_at_utc=datetime.now(UTC),
+                )
+
+                self.article_repository.save_article_if_new(
+                    stored_article
+                )
+
+        # Step 8: Return unique RSS articles.
         return unique_articles
