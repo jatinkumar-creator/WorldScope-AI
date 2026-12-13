@@ -222,3 +222,132 @@ def test_collection_service_preserves_fetch_error_as_cause(
         collection_setup["service"].collect_feed("example-feed")
 
     assert isinstance(error.value.__cause__, FeedFetchError)
+
+
+def test_collection_service_returns_new_articles(collection_setup):
+    """Return an article when its URL has not been seen before."""
+
+    article = RSSArticle(
+        source_id="example-news",
+        title="First article",
+        article_url="https://example.com/news/first",
+    )
+
+    collection_setup["fetcher"].fetch_articles.return_value = [article]
+
+    articles = collection_setup["service"].collect_feed("example-feed")
+
+    assert articles == [article]
+
+
+def test_collection_service_filters_duplicate_articles(collection_setup):
+    """Filter repeated article URLs from the same feed."""
+
+    article = RSSArticle(
+        source_id="example-news",
+        title="First article",
+        article_url="https://example.com/news/first",
+    )
+
+    collection_setup["fetcher"].fetch_articles.return_value = [
+        article,
+        article,
+    ]
+
+    articles = collection_setup["service"].collect_feed("example-feed")
+
+    assert len(articles) == 1
+    assert articles[0] == article
+
+
+def test_collection_service_filters_normalized_duplicate_urls(
+    collection_setup,
+):
+    """Treat tracking parameters and trailing slashes as duplicates."""
+
+    first_article = RSSArticle(
+        source_id="example-news",
+        title="First version",
+        article_url="https://example.com/news/story?utm_source=email",
+    )
+
+    second_article = RSSArticle(
+        source_id="example-news",
+        title="Second version",
+        article_url="https://example.com/news/story/",
+    )
+
+    collection_setup["fetcher"].fetch_articles.return_value = [
+        first_article,
+        second_article,
+    ]
+
+    articles = collection_setup["service"].collect_feed("example-feed")
+
+    assert len(articles) == 1
+    assert articles[0] == first_article
+
+
+def test_collection_service_retains_different_articles(collection_setup):
+    """Retain articles with different URLs."""
+
+    first_article = RSSArticle(
+        source_id="example-news",
+        title="First article",
+        article_url="https://example.com/news/first",
+    )
+
+    second_article = RSSArticle(
+        source_id="example-news",
+        title="Second article",
+        article_url="https://example.com/news/second",
+    )
+
+    collection_setup["fetcher"].fetch_articles.return_value = [
+        first_article,
+        second_article,
+    ]
+
+    articles = collection_setup["service"].collect_feed("example-feed")
+
+    assert articles == [first_article, second_article]
+
+
+def test_collection_service_remembers_urls_across_calls(collection_setup):
+    """Do not return an article already collected in an earlier call."""
+
+    article = RSSArticle(
+        source_id="example-news",
+        title="Previously collected article",
+        article_url="https://example.com/news/story",
+    )
+
+    collection_setup["fetcher"].fetch_articles.return_value = [article]
+
+    first_result = collection_setup["service"].collect_feed("example-feed")
+    second_result = collection_setup["service"].collect_feed("example-feed")
+
+    assert first_result == [article]
+    assert second_result == []
+
+
+def test_collection_service_can_reset_deduplication(collection_setup):
+    """Allow previously seen URLs to be processed again after reset."""
+
+    article = RSSArticle(
+        source_id="example-news",
+        title="Example article",
+        article_url="https://example.com/news/story",
+    )
+
+    service = collection_setup["service"]
+    collection_setup["fetcher"].fetch_articles.return_value = [article]
+
+    first_result = service.collect_feed("example-feed")
+
+    service.deduplicator.reset()
+
+    second_result = service.collect_feed("example-feed")
+
+    assert first_result == [article]
+    assert second_result == [article]

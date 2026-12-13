@@ -1,5 +1,6 @@
 
 from worldscope.ingestion.access_policy import SourcePolicyValidator
+from worldscope.ingestion.rss.deduplication import ArticleDeduplicator
 from worldscope.ingestion.rss.feed_fetcher import (
     FeedFetchError,
     SecureRSSFeedFetcher,
@@ -26,6 +27,7 @@ class RSSCollectionService:
         source_registry: SourceRegistry,
         policy_validator: SourcePolicyValidator,
         fetcher: SecureRSSFeedFetcher,
+        deduplicator: ArticleDeduplicator | None = None,
     ):
         if not isinstance(feed_registry, RSSFeedRegistry):
             raise TypeError("feed_registry must be an RSSFeedRegistry.")
@@ -43,13 +45,26 @@ class RSSCollectionService:
                 "fetcher must be a SecureRSSFeedFetcher."
             )
 
+        if deduplicator is not None and not isinstance(
+            deduplicator,
+            ArticleDeduplicator,
+        ):
+            raise TypeError(
+                "deduplicator must be an ArticleDeduplicator or None."
+            )
+
         self.feed_registry = feed_registry
         self.source_registry = source_registry
         self.policy_validator = policy_validator
         self.fetcher = fetcher
+        self.deduplicator = (
+            deduplicator
+            if deduplicator is not None
+            else ArticleDeduplicator()
+        )
 
     def collect_feed(self, feed_id: str) -> list[RSSArticle]:
-        """Collect articles from one registered and approved RSS feed."""
+        """Collect unique articles from a registered and approved RSS feed."""
 
         if not isinstance(feed_id, str) or not feed_id.strip():
             raise ValueError("Feed ID cannot be empty.")
@@ -78,5 +93,12 @@ class RSSCollectionService:
                 f"Unable to collect feed '{feed_id}': {error}"
             ) from error
 
-        # Step 6: Return structured article metadata.
-        return articles
+        # Step 6: Remove articles whose normalized URLs were already seen.
+        unique_articles = [
+            article
+            for article in articles
+            if not self.deduplicator.is_duplicate(article.article_url)
+        ]
+
+        # Step 7: Return only unique article metadata.
+        return unique_articles
