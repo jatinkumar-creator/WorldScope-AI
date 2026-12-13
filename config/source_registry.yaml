@@ -9,13 +9,11 @@ sources:
   - source_id: example_news
     name: Example News Publisher
     base_url: https://example.com
-    robots_review_status: pending_review
-    terms_review_status: pending_review
+
     country: IN
     languages:
       - en
       - hi
-  
 
     collection_method: rss
     enabled: false
@@ -24,12 +22,17 @@ sources:
     minimum_interval_seconds: 900
     maximum_interval_seconds: 21600
 
+    # Publisher content retention permissions
     retention_mode: metadata_only
+    store_excerpt: false
     store_full_text: false
 
+    # Source approval and review status
     permission_status: pending_review
     robots_check_required: true
+    robots_review_status: pending_review
     terms_review_required: true
+    terms_review_status: pending_review
 
     tags:
       - example

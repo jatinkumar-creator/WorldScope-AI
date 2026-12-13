@@ -8,6 +8,7 @@ from worldscope.ingestion.access_policy import (
     PolicyDecision,
     SourcePolicyValidator,
 )
+from worldscope.ingestion.models import NewsSource
 from worldscope.ingestion.rss.collection_service import (
     CollectionPolicyError,
     FeedCollectionError,
@@ -49,7 +50,14 @@ def collection_setup():
 
     feed_registry.add_feed(feed)
 
-    source = Mock()
+    source = NewsSource(
+    source_id="example-news",
+    name="Example News",
+    base_url="https://example.com",
+    country="IN",
+    languages=["en"],
+)
+
     source_registry.get_source = Mock(return_value=source)
 
     service = RSSCollectionService(
@@ -424,3 +432,81 @@ def test_collection_service_prevents_duplicate_database_records(
 
     # The repository must still contain only one database record.
     assert repository.get_article_count() == 1
+
+
+def test_collection_service_does_not_store_summary_by_default(
+    collection_setup,
+    tmp_path,
+):
+    """Do not persist RSS summaries without explicit permission."""
+
+    repository = ArticleRepository(tmp_path / "metadata_only.db")
+
+    service = RSSCollectionService(
+        feed_registry=collection_setup["feed_registry"],
+        source_registry=collection_setup["source_registry"],
+        policy_validator=collection_setup["policy_validator"],
+        fetcher=collection_setup["fetcher"],
+        article_repository=repository,
+    )
+
+    article = RSSArticle(
+        source_id="example-news",
+        title="Metadata-only article",
+        article_url="https://example.com/news/metadata-only",
+        summary="This summary must not be stored.",
+    )
+
+    collection_setup["fetcher"].fetch_articles.return_value = [article]
+
+    service.collect_feed("example-feed")
+
+    saved_articles = repository.get_articles_by_source("example-news")
+
+    assert len(saved_articles) == 1
+    assert saved_articles[0]["title"] == "Metadata-only article"
+    assert saved_articles[0]["summary"] is None
+
+
+def test_collection_service_stores_permitted_excerpt(
+    collection_setup,
+    tmp_path,
+):
+    """Store an RSS summary when excerpt retention is explicitly approved."""
+
+    repository = ArticleRepository(tmp_path / "permitted_excerpt.db")
+
+    source = collection_setup["source_registry"].get_source(
+        "example-news"
+    )
+
+    source.retention_mode = "permitted_excerpt"
+    source.store_excerpt = True
+    source.permission_status = "approved"
+
+    service = RSSCollectionService(
+        feed_registry=collection_setup["feed_registry"],
+        source_registry=collection_setup["source_registry"],
+        policy_validator=collection_setup["policy_validator"],
+        fetcher=collection_setup["fetcher"],
+        article_repository=repository,
+    )
+
+    article = RSSArticle(
+        source_id="example-news",
+        title="Permitted excerpt article",
+        article_url="https://example.com/news/permitted-excerpt",
+        summary="This excerpt has explicit retention permission.",
+    )
+
+    collection_setup["fetcher"].fetch_articles.return_value = [article]
+
+    service.collect_feed("example-feed")
+
+    saved_articles = repository.get_articles_by_source("example-news")
+
+    assert len(saved_articles) == 1
+    assert (
+        saved_articles[0]["summary"]
+        == "This excerpt has explicit retention permission."
+    )

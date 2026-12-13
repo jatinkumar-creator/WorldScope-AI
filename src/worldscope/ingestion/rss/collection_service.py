@@ -118,21 +118,25 @@ class RSSCollectionService:
 
             unique_articles.append(article)
 
-        # Step 7: Persist unique article metadata when configured.
+        # Step 7: Persist articles when a repository is configured.
         if self.article_repository is not None:
             for article in unique_articles:
+
+                # Store RSS summaries only with explicit excerpt permission.
+                permitted_summary = (
+                    article.summary if source.store_excerpt else None
+                )
+
                 stored_article = StoredArticle(
                     source_id=article.source_id,
                     title=article.title,
                     article_url=article.article_url,
-                    normalized_url=(
-                        self.deduplicator.normalize_url(
-                            article.article_url
-                        )
+                    normalized_url=self.deduplicator.normalize_url(
+                        article.article_url
                     ),
                     published_at_utc=article.published_at,
                     author=article.author,
-                    summary=article.summary,
+                    summary=permitted_summary,
                     collected_at_utc=datetime.now(UTC),
                 )
 

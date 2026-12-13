@@ -100,3 +100,58 @@ def test_full_text_requires_approval():
             store_full_text=True,
             permission_status="pending_review",
         )
+
+
+def test_excerpt_storage_is_disabled_by_default():
+    source = NewsSource(
+        source_id="excerpt_news",
+        name="Excerpt News",
+        base_url="https://example.com",
+        country="IN",
+        languages=["en"],
+    )
+
+    assert source.store_excerpt is False
+
+
+def test_excerpt_storage_requires_permitted_excerpt_mode():
+    with pytest.raises(ValueError, match="permitted_excerpt"):
+        NewsSource(
+            source_id="invalid_excerpt",
+            name="Invalid Excerpt",
+            base_url="https://example.com",
+            country="IN",
+            languages=["en"],
+            retention_mode="metadata_only",
+            store_excerpt=True,
+            permission_status="approved",
+        )
+
+
+def test_excerpt_storage_requires_approved_permission():
+    with pytest.raises(ValueError, match="approved permission"):
+        NewsSource(
+            source_id="pending_excerpt",
+            name="Pending Excerpt",
+            base_url="https://example.com",
+            country="IN",
+            languages=["en"],
+            retention_mode="permitted_excerpt",
+            store_excerpt=True,
+            permission_status="pending_review",
+        )
+
+
+def test_excerpt_storage_allowed_with_approved_permission():
+    source = NewsSource(
+        source_id="approved_excerpt",
+        name="Approved Excerpt",
+        base_url="https://example.com",
+        country="IN",
+        languages=["en"],
+        retention_mode="permitted_excerpt",
+        store_excerpt=True,
+        permission_status="approved",
+    )
+
+    assert source.store_excerpt is True

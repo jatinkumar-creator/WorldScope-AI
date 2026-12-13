@@ -52,6 +52,7 @@ class NewsSource:
     maximum_interval_seconds: int = 21600
 
     retention_mode: str = "metadata_only"
+    store_excerpt: bool = False
     store_full_text: bool = False
 
     permission_status: str = "pending_review"
@@ -117,7 +118,25 @@ class NewsSource:
             raise ValueError("Invalid robots review status.")
 
         if self.terms_review_status not in ALLOWED_REVIEW_STATUSES:
-            raise ValueError("Invalid terms review status.")
+            raise ValueError("Invalid terms of service review status.")
+
+        if not isinstance(self.store_excerpt, bool):
+            raise TypeError("store_excerpt must be a boolean.")
+
+        if not isinstance(self.store_full_text, bool):
+            raise TypeError("store_full_text must be a boolean.")
+
+        # Excerpt retention requires explicit permission.
+        if self.store_excerpt:
+            if self.retention_mode != "permitted_excerpt":
+                raise ValueError(
+                    "Excerpt storage requires permitted_excerpt mode."
+                )
+
+            if self.permission_status != "approved":
+                raise ValueError(
+                    "Excerpt storage requires approved permission."
+                )
 
         if self.minimum_interval_seconds <= 0:
             raise ValueError("Minimum interval must be positive.")
@@ -127,6 +146,7 @@ class NewsSource:
                 "Maximum interval cannot be smaller than minimum interval."
             )
 
+        # Full-text retention requires explicit permission.
         if self.store_full_text:
             if self.retention_mode != "full_text_permitted":
                 raise ValueError(
