@@ -10,11 +10,13 @@ def test_rss_feed_creation():
     feed = RSSFeed(
         source_id="example-news",
         feed_url="https://example.com/rss.xml",
+        enabled=True,
     )
 
     assert feed.source_id == "example-news"
     assert feed.feed_url == "https://example.com/rss.xml"
     assert feed.enabled is True
+
 
 
 def test_rss_feed_can_be_disabled():

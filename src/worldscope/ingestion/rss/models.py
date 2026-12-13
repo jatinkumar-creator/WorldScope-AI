@@ -9,7 +9,14 @@ class RSSFeed:
 
     source_id: str
     feed_url: str
-    enabled: bool = True
+    enabled: bool = False
+    feed_id: str = ""
+    name: str = ""
+    format: str = "auto"
+    category: str = "general"
+    country: str = ""
+    languages: list[str] | None = None
+    tags: list[str] | None = None
 
     def __post_init__(self):
         if not isinstance(self.source_id, str) or not self.source_id.strip():
@@ -20,6 +27,18 @@ class RSSFeed:
 
         if not isinstance(self.enabled, bool):
             raise TypeError("Enabled must be a boolean.")
+
+        if not isinstance(self.feed_id, str):
+            raise TypeError("Feed ID must be a string.")
+
+        if not isinstance(self.name, str):
+            raise TypeError("Feed name must be a string.")
+
+        if self.languages is not None and not isinstance(self.languages, list):
+            raise TypeError("Languages must be a list.")
+
+        if self.tags is not None and not isinstance(self.tags, list):
+            raise TypeError("Tags must be a list.")
 
 
 @dataclass(frozen=True)

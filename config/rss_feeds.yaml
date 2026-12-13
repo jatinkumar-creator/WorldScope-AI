@@ -1,0 +1,18 @@
+
+schema_version: 1
+
+feeds:
+  - source_id: example_news
+    feed_id: example_news_main
+    name: Example News Main RSS Feed
+    feed_url: https://example.com/rss.xml
+    enabled: false
+    format: auto
+    category: general
+    country: IN
+    languages:
+      - en
+      - hi
+    tags:
+      - example
+      - template
