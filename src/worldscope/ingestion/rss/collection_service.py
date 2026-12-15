@@ -3,6 +3,9 @@ from datetime import UTC, datetime
 
 from worldscope.database.article_models import StoredArticle
 from worldscope.database.article_repository import ArticleRepository
+from worldscope.database.content_retention_repository import (
+    ContentRetentionPermissionRepository,
+)
 from worldscope.ingestion.access_policy import SourcePolicyValidator
 from worldscope.ingestion.rss.deduplication import ArticleDeduplicator
 from worldscope.ingestion.rss.feed_fetcher import (
@@ -33,6 +36,9 @@ class RSSCollectionService:
         fetcher: SecureRSSFeedFetcher,
         deduplicator: ArticleDeduplicator | None = None,
         article_repository: ArticleRepository | None = None,
+        retention_repository: (
+            ContentRetentionPermissionRepository | None
+        ) = None,
     ):
         if not isinstance(feed_registry, RSSFeedRegistry):
             raise TypeError("feed_registry must be an RSSFeedRegistry.")
@@ -66,6 +72,24 @@ class RSSCollectionService:
                 "article_repository must be an ArticleRepository or None."
             )
 
+        if retention_repository is not None and not isinstance(
+            retention_repository,
+            ContentRetentionPermissionRepository,
+        ):
+            raise TypeError(
+                "retention_repository must be a "
+                "ContentRetentionPermissionRepository or None."
+            )
+
+        if (
+            article_repository is not None
+            and retention_repository is None
+        ):
+            raise ValueError(
+                "A retention repository is required when "
+                "article persistence is enabled."
+            )
+
         self.feed_registry = feed_registry
         self.source_registry = source_registry
         self.policy_validator = policy_validator
@@ -78,6 +102,7 @@ class RSSCollectionService:
         )
 
         self.article_repository = article_repository
+        self.retention_repository = retention_repository
 
     def collect_feed(self, feed_id: str) -> list[RSSArticle]:
         """Collect, deduplicate, and optionally persist RSS articles."""
@@ -118,31 +143,54 @@ class RSSCollectionService:
 
             unique_articles.append(article)
 
-        # Step 7: Persist articles when a repository is configured.
-        if self.article_repository is not None:
-            for article in unique_articles:
+        # Step 7: Persist only independently authorized content.
+        if (
+            self.article_repository is not None
+            and self.retention_repository is not None
+        ):
+            collection_time = datetime.now(UTC)
 
-                # Store RSS summaries only with explicit excerpt permission.
-                permitted_summary = (
-                    article.summary if source.store_excerpt else None
+            metadata_allowed = (
+                self.retention_repository.is_retention_allowed(
+                    source.source_id,
+                    "metadata",
+                    collection_time,
                 )
+            )
 
-                stored_article = StoredArticle(
-                    source_id=article.source_id,
-                    title=article.title,
-                    article_url=article.article_url,
-                    normalized_url=self.deduplicator.normalize_url(
-                        article.article_url
-                    ),
-                    published_at_utc=article.published_at,
-                    author=article.author,
-                    summary=permitted_summary,
-                    collected_at_utc=datetime.now(UTC),
+            excerpt_allowed = (
+                source.store_excerpt
+                and self.retention_repository.is_retention_allowed(
+                    source.source_id,
+                    "excerpt",
+                    collection_time,
                 )
+            )
 
-                self.article_repository.save_article_if_new(
-                    stored_article
-                )
+            # Do not persist article records without metadata permission.
+            if metadata_allowed:
+                for article in unique_articles:
+
+                    permitted_summary = (
+                        article.summary if excerpt_allowed else None
+                    )
+
+                    stored_article = StoredArticle(
+                        source_id=article.source_id,
+                        title=article.title,
+                        article_url=article.article_url,
+                        normalized_url=self.deduplicator.normalize_url(
+                            article.article_url
+                        ),
+                        published_at_utc=article.published_at,
+                        author=article.author,
+                        summary=permitted_summary,
+                        collected_at_utc=collection_time,
+                    )
+
+                    self.article_repository.save_article_if_new(
+                        stored_article
+                    )
 
         # Step 8: Return unique RSS articles.
         return unique_articles
