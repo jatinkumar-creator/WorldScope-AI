@@ -1,7 +1,5 @@
 
-from io import BytesIO
 from unittest.mock import patch
-from urllib.error import HTTPError, URLError
 from urllib.request import Request
 
 import pytest
@@ -13,6 +11,10 @@ from worldscope.ingestion.robots_checker import (
     RobotsChecker,
     SameOriginRedirectHandler,
 )
+from worldscope.ingestion.secure_http.client import (
+    SecureHTTPError,
+    SecureHTTPResponse,
+)
 
 
 def mock_response(
@@ -20,13 +22,14 @@ def mock_response(
     status=200,
     url="https://example.com/robots.txt",
 ):
-    """Create a mock HTTP response."""
+    """Create a mock secure HTTP response."""
 
-    response = BytesIO(content.encode("utf-8"))
-    response.status = status
-    response.geturl = lambda: url
-
-    return response
+    return SecureHTTPResponse(
+        content=content.encode("utf-8"),
+        status_code=status,
+        content_type="text/plain",
+        final_url=url,
+    )
 
 
 # ---------------------------------------------------------
@@ -39,13 +42,11 @@ def test_allowed_url():
 
     content = "User-agent: *\nAllow: /\n"
 
-    with patch(
-        "worldscope.ingestion.robots_checker.build_opener"
-    ) as mock_build_opener:
-        mock_build_opener.return_value.open.return_value = (
-            mock_response(content)
-        )
-
+    with patch.object(
+        checker.http_client,
+        "fetch_response",
+        return_value=mock_response(content),
+    ):
         decision = checker.check(
             "https://example.com",
             "https://example.com/news",
@@ -60,13 +61,11 @@ def test_disallowed_url():
 
     content = "User-agent: *\nDisallow: /private\n"
 
-    with patch(
-        "worldscope.ingestion.robots_checker.build_opener"
-    ) as mock_build_opener:
-        mock_build_opener.return_value.open.return_value = (
-            mock_response(content)
-        )
-
+    with patch.object(
+        checker.http_client,
+        "fetch_response",
+        return_value=mock_response(content),
+    ):
         decision = checker.check(
             "https://example.com",
             "https://example.com/private/data",
@@ -79,17 +78,14 @@ def test_disallowed_url():
 def test_http_error():
     checker = RobotsChecker()
 
-    with patch(
-        "worldscope.ingestion.robots_checker.build_opener"
-    ) as mock_build_opener:
-        mock_build_opener.return_value.open.side_effect = HTTPError(
-            "https://example.com/robots.txt",
-            500,
+    with patch.object(
+        checker.http_client,
+        "fetch_response",
+        side_effect=SecureHTTPError(
             "Server Error",
-            {},
-            None,
-        )
-
+            status_code=500,
+        ),
+    ):
         decision = checker.check(
             "https://example.com",
             "https://example.com/news",
@@ -102,13 +98,11 @@ def test_http_error():
 def test_network_error():
     checker = RobotsChecker()
 
-    with patch(
-        "worldscope.ingestion.robots_checker.build_opener"
-    ) as mock_build_opener:
-        mock_build_opener.return_value.open.side_effect = URLError(
-            "Connection failed"
-        )
-
+    with patch.object(
+        checker.http_client,
+        "fetch_response",
+        side_effect=SecureHTTPError("Connection failed"),
+    ):
         decision = checker.check(
             "https://example.com",
             "https://example.com/news",
@@ -152,9 +146,7 @@ def test_empty_target_url_is_rejected():
 def test_cross_origin_redirect_is_rejected():
     handler = SameOriginRedirectHandler()
 
-    request = Request(
-        "https://example.com/robots.txt"
-    )
+    request = Request("https://example.com/robots.txt")
 
     result = handler.redirect_request(
         request,
@@ -171,9 +163,7 @@ def test_cross_origin_redirect_is_rejected():
 def test_same_origin_redirect_is_allowed():
     handler = SameOriginRedirectHandler()
 
-    request = Request(
-        "https://example.com/robots.txt"
-    )
+    request = Request("https://example.com/robots.txt")
 
     result = handler.redirect_request(
         request,
@@ -193,17 +183,14 @@ def test_same_origin_redirect_is_allowed():
 def test_redirect_rejection_blocks_access():
     checker = RobotsChecker()
 
-    with patch(
-        "worldscope.ingestion.robots_checker.build_opener"
-    ) as mock_build_opener:
-        mock_build_opener.return_value.open.side_effect = HTTPError(
-            "https://example.com/robots.txt",
-            302,
-            "Redirect",
-            {},
-            None,
-        )
-
+    with patch.object(
+        checker.http_client,
+        "fetch_response",
+        side_effect=SecureHTTPError(
+            "Redirect rejected",
+            status_code=302,
+        ),
+    ):
         decision = checker.check(
             "https://example.com",
             "https://example.com/news",
@@ -216,9 +203,7 @@ def test_redirect_rejection_blocks_access():
 def test_cross_scheme_redirect_is_rejected():
     handler = SameOriginRedirectHandler()
 
-    request = Request(
-        "https://example.com/robots.txt"
-    )
+    request = Request("https://example.com/robots.txt")
 
     result = handler.redirect_request(
         request,
@@ -242,21 +227,19 @@ def test_custom_timeout_is_used():
 
     content = "User-agent: *\nAllow: /\n"
 
-    with patch(
-        "worldscope.ingestion.robots_checker.build_opener"
-    ) as mock_build_opener:
-        mock_build_opener.return_value.open.return_value = (
-            mock_response(content)
-        )
-
+    with patch.object(
+        checker.http_client,
+        "fetch_response",
+        return_value=mock_response(content),
+    ):
         checker.check(
             "https://example.com",
             "https://example.com/news",
         )
 
-    _, kwargs = mock_build_opener.return_value.open.call_args
-
-    assert kwargs["timeout"] == 5
+    assert checker.http_client.config.connect_timeout_seconds == 5
+    assert checker.http_client.config.read_timeout_seconds == 5
+    assert checker.http_client.config.same_origin_redirects_only is True
 
 
 def test_invalid_timeout_is_rejected():
@@ -293,12 +276,11 @@ def test_cache_reuses_robots_rules():
 
     content = "User-agent: *\nAllow: /\n"
 
-    with patch(
-        "worldscope.ingestion.robots_checker.build_opener"
-    ) as mock_build_opener:
-        mock_build_opener.return_value.open.side_effect = (
-            lambda *args, **kwargs: mock_response(content)
-        )
+    with patch.object(
+        checker.http_client,
+        "fetch_response",
+        return_value=mock_response(content),
+    ) as mock_fetch_response:
 
         first = checker.check(
             "https://example.com",
@@ -313,9 +295,7 @@ def test_cache_reuses_robots_rules():
     assert first.allowed is True
     assert second.allowed is True
 
-    assert (
-        mock_build_opener.return_value.open.call_count == 1
-    )
+    assert mock_fetch_response.call_count == 1
 
 
 def test_expired_cache_is_refreshed():
@@ -323,12 +303,11 @@ def test_expired_cache_is_refreshed():
 
     content = "User-agent: *\nAllow: /\n"
 
-    with patch(
-        "worldscope.ingestion.robots_checker.build_opener"
-    ) as mock_build_opener:
-        mock_build_opener.return_value.open.side_effect = (
-            lambda *args, **kwargs: mock_response(content)
-        )
+    with patch.object(
+        checker.http_client,
+        "fetch_response",
+        return_value=mock_response(content),
+    ) as mock_fetch_response:
 
         first = checker.check(
             "https://example.com",
@@ -359,20 +338,17 @@ def test_expired_cache_is_refreshed():
     assert first.allowed is True
     assert second.allowed is True
 
-    assert (
-        mock_build_opener.return_value.open.call_count == 2
-    )
+    assert mock_fetch_response.call_count == 2
 
 
 def test_failed_fetch_is_not_cached():
     checker = RobotsChecker()
 
-    with patch(
-        "worldscope.ingestion.robots_checker.build_opener"
-    ) as mock_build_opener:
-        mock_build_opener.return_value.open.side_effect = URLError(
-            "Connection failed"
-        )
+    with patch.object(
+        checker.http_client,
+        "fetch_response",
+        side_effect=SecureHTTPError("Connection failed"),
+    ) as mock_fetch_response:
 
         first = checker.check(
             "https://example.com",
@@ -387,9 +363,7 @@ def test_failed_fetch_is_not_cached():
     assert first.status == "unavailable"
     assert second.status == "unavailable"
 
-    assert (
-        mock_build_opener.return_value.open.call_count == 2
-    )
+    assert mock_fetch_response.call_count == 2
 
 
 # ---------------------------------------------------------
@@ -402,13 +376,11 @@ def test_allowed_decision_contains_audit_record():
 
     content = "User-agent: *\nAllow: /\n"
 
-    with patch(
-        "worldscope.ingestion.robots_checker.build_opener"
-    ) as mock_build_opener:
-        mock_build_opener.return_value.open.return_value = (
-            mock_response(content)
-        )
-
+    with patch.object(
+        checker.http_client,
+        "fetch_response",
+        return_value=mock_response(content),
+    ):
         decision = checker.check(
             "https://example.com",
             "https://example.com/news",
@@ -440,12 +412,11 @@ def test_cache_hit_creates_a_new_audit_timestamp():
 
     content = "User-agent: *\nAllow: /\n"
 
-    with patch(
-        "worldscope.ingestion.robots_checker.build_opener"
-    ) as mock_build_opener:
-        mock_build_opener.return_value.open.side_effect = (
-            lambda *args, **kwargs: mock_response(content)
-        )
+    with patch.object(
+        checker.http_client,
+        "fetch_response",
+        return_value=mock_response(content),
+    ) as mock_fetch_response:
 
         first_decision = checker.check(
             "https://example.com",
@@ -473,25 +444,20 @@ def test_cache_hit_creates_a_new_audit_timestamp():
         == second_audit.content_sha256
     )
 
-    assert (
-        mock_build_opener.return_value.open.call_count == 1
-    )
+    assert mock_fetch_response.call_count == 1
 
 
 def test_http_error_contains_audit_record():
     checker = RobotsChecker()
 
-    with patch(
-        "worldscope.ingestion.robots_checker.build_opener"
-    ) as mock_build_opener:
-        mock_build_opener.return_value.open.side_effect = HTTPError(
-            "https://example.com/robots.txt",
-            500,
+    with patch.object(
+        checker.http_client,
+        "fetch_response",
+        side_effect=SecureHTTPError(
             "Server Error",
-            {},
-            None,
-        )
-
+            status_code=500,
+        ),
+    ):
         decision = checker.check(
             "https://example.com",
             "https://example.com/news",
@@ -509,17 +475,14 @@ def test_http_error_contains_audit_record():
 def test_redirect_rejection_contains_audit_record():
     checker = RobotsChecker()
 
-    with patch(
-        "worldscope.ingestion.robots_checker.build_opener"
-    ) as mock_build_opener:
-        mock_build_opener.return_value.open.side_effect = HTTPError(
-            "https://example.com/robots.txt",
-            302,
-            "Redirect",
-            {},
-            None,
-        )
-
+    with patch.object(
+        checker.http_client,
+        "fetch_response",
+        side_effect=SecureHTTPError(
+            "Redirect rejected",
+            status_code=302,
+        ),
+    ):
         decision = checker.check(
             "https://example.com",
             "https://example.com/news",
@@ -536,13 +499,11 @@ def test_redirect_rejection_contains_audit_record():
 def test_network_error_contains_audit_record():
     checker = RobotsChecker()
 
-    with patch(
-        "worldscope.ingestion.robots_checker.build_opener"
-    ) as mock_build_opener:
-        mock_build_opener.return_value.open.side_effect = URLError(
-            "Connection failed"
-        )
-
+    with patch.object(
+        checker.http_client,
+        "fetch_response",
+        side_effect=SecureHTTPError("Connection failed"),
+    ):
         decision = checker.check(
             "https://example.com",
             "https://example.com/news",
@@ -573,13 +534,11 @@ def test_robots_checker_persists_audit_record(tmp_path):
 
     content = "User-agent: *\nAllow: /\n"
 
-    with patch(
-        "worldscope.ingestion.robots_checker.build_opener"
-    ) as mock_build_opener:
-        mock_build_opener.return_value.open.return_value = (
-            mock_response(content)
-        )
-
+    with patch.object(
+        checker.http_client,
+        "fetch_response",
+        return_value=mock_response(content),
+    ):
         decision = checker.check(
             "https://example.com",
             "https://example.com/news",
@@ -609,13 +568,11 @@ def test_robots_checker_persists_failed_fetch(tmp_path):
         audit_repository=repository,
     )
 
-    with patch(
-        "worldscope.ingestion.robots_checker.build_opener"
-    ) as mock_build_opener:
-        mock_build_opener.return_value.open.side_effect = URLError(
-            "Connection failed"
-        )
-
+    with patch.object(
+        checker.http_client,
+        "fetch_response",
+        side_effect=SecureHTTPError("Connection failed"),
+    ):
         decision = checker.check(
             "https://example.com",
             "https://example.com/news",

@@ -30,6 +30,7 @@ class SecureHTTPConfig:
     read_timeout_seconds: int = DEFAULT_READ_TIMEOUT_SECONDS
     max_response_bytes: int = DEFAULT_MAX_RESPONSE_BYTES
     max_redirects: int = DEFAULT_MAX_REDIRECTS
+    same_origin_redirects_only: bool = False
 
     def __post_init__(self):
         if not isinstance(self.user_agent, str) or not self.user_agent.strip():
@@ -62,6 +63,9 @@ class SecureHTTPConfig:
             or self.max_redirects < 0
         ):
             raise ValueError("Maximum redirects must be a non-negative integer.")
+
+        if not isinstance(self.same_origin_redirects_only, bool):
+            raise TypeError("same_origin_redirects_only must be a boolean.")
 
 
 class PinnedHTTPConnection(HTTPConnection):

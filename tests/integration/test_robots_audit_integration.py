@@ -1,41 +1,46 @@
 
-from io import BytesIO
 from unittest.mock import patch
-from urllib.error import URLError
 
 from worldscope.database.robots_audit_repository import (
     RobotsAuditRepository,
 )
 from worldscope.ingestion.robots_checker import RobotsChecker
+from worldscope.ingestion.secure_http.client import (
+    SecureHTTPError,
+    SecureHTTPResponse,
+)
+
+
+def create_robots_response():
+    """Create a successful mock robots.txt response."""
+
+    return SecureHTTPResponse(
+        content=b"User-agent: *\nAllow: /\n",
+        status_code=200,
+        content_type="text/plain",
+        final_url="https://example.com/robots.txt",
+    )
 
 
 def test_successful_robots_check_is_saved_to_database(tmp_path):
     """Verify successful robots.txt checks are persisted in SQLite."""
 
-    # Arrange: create an isolated temporary database
     database_path = tmp_path / "integration_test.db"
     repository = RobotsAuditRepository(database_path)
 
-    # Simulate a successful robots.txt HTTP response
-    response = BytesIO(b"User-agent: *\nAllow: /\n")
-    response.status = 200
-    response.geturl = lambda: "https://example.com/robots.txt"
+    checker = RobotsChecker(audit_repository=repository)
 
-    # Act: connect RobotsChecker to the repository
-    with patch(
-        "worldscope.ingestion.robots_checker.build_opener"
-    ) as mock_build_opener:
-        mock_build_opener.return_value.open.return_value = response
-
-        checker = RobotsChecker(audit_repository=repository)
-
+    with patch.object(
+        checker.http_client,
+        "fetch_response",
+        return_value=create_robots_response(),
+    ) as mock_fetch:
         decision = checker.check(
             website_url="https://example.com",
             target_url="https://example.com/news",
             source_id="integration-example",
         )
 
-    # Assert: verify the decision and saved audit record
     history = repository.get_audit_history("integration-example")
 
     assert decision.allowed is True
@@ -48,31 +53,28 @@ def test_successful_robots_check_is_saved_to_database(tmp_path):
     assert history[0]["robots_url"] == "https://example.com/robots.txt"
     assert len(history[0]["content_sha256"]) == 64
 
+    mock_fetch.assert_called_once()
+
 
 def test_failed_robots_fetch_is_saved_to_database(tmp_path):
     """Verify failed robots.txt fetches are persisted in SQLite."""
 
-    # Arrange: create an isolated temporary database
     database_path = tmp_path / "failed_fetch_test.db"
     repository = RobotsAuditRepository(database_path)
 
-    # Act: simulate a network failure
-    with patch(
-        "worldscope.ingestion.robots_checker.build_opener"
-    ) as mock_build_opener:
-        mock_build_opener.return_value.open.side_effect = URLError(
-            "Simulated network failure"
-        )
+    checker = RobotsChecker(audit_repository=repository)
 
-        checker = RobotsChecker(audit_repository=repository)
-
+    with patch.object(
+        checker.http_client,
+        "fetch_response",
+        side_effect=SecureHTTPError("Simulated network failure"),
+    ) as mock_fetch:
         decision = checker.check(
             website_url="https://example.com",
             target_url="https://example.com/news",
             source_id="integration-failed-example",
         )
 
-    # Assert: verify failure and persisted audit record
     history = repository.get_audit_history(
         "integration-failed-example"
     )
@@ -86,6 +88,8 @@ def test_failed_robots_fetch_is_saved_to_database(tmp_path):
     assert history[0]["http_status"] is None
     assert history[0]["content_sha256"] is None
 
+    mock_fetch.assert_called_once()
+
 
 def test_multiple_robots_checks_are_saved_in_history(tmp_path):
     """Verify multiple checks are stored and returned newest first."""
@@ -96,20 +100,11 @@ def test_multiple_robots_checks_are_saved_in_history(tmp_path):
 
     checker = RobotsChecker(audit_repository=repository)
 
-    def create_response():
-        response = BytesIO(b"User-agent: *\nAllow: /\n")
-        response.status = 200
-        response.geturl = lambda: "https://example.com/robots.txt"
-        return response
-
-    with patch(
-        "worldscope.ingestion.robots_checker.build_opener"
-    ) as mock_build_opener:
-        mock_build_opener.return_value.open.side_effect = [
-            create_response(),
-            create_response(),
-        ]
-
+    with patch.object(
+        checker.http_client,
+        "fetch_response",
+        return_value=create_robots_response(),
+    ) as mock_fetch:
         first_decision = checker.check(
             website_url="https://example.com",
             target_url="https://example.com/news",
@@ -138,3 +133,6 @@ def test_multiple_robots_checks_are_saved_in_history(tmp_path):
 
     assert history[0]["id"] > history[1]["id"]
     assert all(record["http_status"] == 200 for record in history)
+
+    # The second check should use the cached robots.txt response.
+    mock_fetch.assert_called_once()

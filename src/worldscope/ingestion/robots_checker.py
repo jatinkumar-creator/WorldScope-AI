@@ -2,13 +2,8 @@
 import hashlib
 from dataclasses import dataclass
 from time import monotonic
-from urllib.error import HTTPError, URLError
 from urllib.parse import urlparse
-from urllib.request import (
-    HTTPRedirectHandler,
-    Request,
-    build_opener,
-)
+from urllib.request import HTTPRedirectHandler
 from urllib.robotparser import RobotFileParser
 
 from worldscope.database.robots_audit_repository import (
@@ -18,13 +13,23 @@ from worldscope.ingestion.robots_audit import (
     RobotsAuditRecord,
     create_audit_timestamp,
 )
+from worldscope.ingestion.secure_http.client import (
+    SecureHTTPClient,
+    SecureHTTPError,
+)
+from worldscope.ingestion.secure_http.connection import (
+    SecureHTTPConfig,
+)
 
 WORLD_SCOPE_USER_AGENT = (
     "WorldScopeBot/0.1 "
     "(+https://github.com/jatinkumar-creator/WorldScope-AI)"
 )
+
 REQUEST_TIMEOUT_SECONDS = 10
 DEFAULT_CACHE_TTL_SECONDS = 3600
+
+REDIRECT_STATUS_CODES = {301, 302, 303, 307, 308}
 
 
 @dataclass(frozen=True)
@@ -38,7 +43,7 @@ class RobotsDecision:
 
 
 class SameOriginRedirectHandler(HTTPRedirectHandler):
-    """Reject redirects to a different origin."""
+    """Legacy compatibility helper for same-origin redirect checks."""
 
     def redirect_request(
         self,
@@ -107,6 +112,18 @@ class RobotsChecker:
         self.cache_ttl_seconds = cache_ttl_seconds
         self.audit_repository = audit_repository
 
+        # Use the shared secure HTTP infrastructure.
+        # Both connection and read timeouts preserve the existing
+        # RobotsChecker timeout configuration.
+        http_config = SecureHTTPConfig(
+            user_agent=self.user_agent,
+            connect_timeout_seconds=self.timeout,
+            read_timeout_seconds=self.timeout,
+            same_origin_redirects_only=True,
+        )
+
+        self.http_client = SecureHTTPClient(config=http_config)
+
         # Cache format:
         # {
         #   origin: (
@@ -164,7 +181,7 @@ class RobotsChecker:
         self,
         website_url: str,
     ) -> tuple[RobotFileParser | None, RobotsDecision | None, dict]:
-        """Fetch robots.txt and cache successful responses."""
+        """Fetch robots.txt securely and cache successful responses."""
 
         origin = self._get_origin(website_url)
         robots_url = self._get_robots_url(website_url)
@@ -182,62 +199,67 @@ class RobotsChecker:
 
             return parser, None, metadata
 
-        request = Request(
-            robots_url,
-            headers={"User-Agent": self.user_agent},
-        )
-
-        opener = build_opener(SameOriginRedirectHandler())
-
         try:
-            with opener.open(
-                request,
-                timeout=self.timeout,
-            ) as response:
-                status_code = response.status
-                final_url = response.geturl()
+            response = self.http_client.fetch_response(robots_url)
 
-                if status_code != 200:
-                    metadata = {
-                        "robots_url": robots_url,
-                        "http_status": status_code,
-                        "content_sha256": None,
-                    }
+            status_code = response.status_code
 
-                    return None, RobotsDecision(
-                        allowed=False,
-                        status="http_error",
-                        reason=f"Unexpected HTTP status: {status_code}.",
-                    ), metadata
+            # RobotsChecker requires exactly HTTP 200.
+            if status_code != 200:
+                metadata = {
+                    "robots_url": robots_url,
+                    "http_status": status_code,
+                    "content_sha256": None,
+                }
 
-                if self._get_origin(final_url) != origin:
-                    metadata = {
-                        "robots_url": robots_url,
-                        "http_status": status_code,
-                        "content_sha256": None,
-                    }
+                return None, RobotsDecision(
+                    allowed=False,
+                    status="http_error",
+                    reason=f"Unexpected HTTP status: {status_code}.",
+                ), metadata
 
-                    return None, RobotsDecision(
-                        allowed=False,
-                        status="redirect_rejected",
-                        reason=(
-                            "robots.txt redirected to a different origin."
-                        ),
-                    ), metadata
+            # Defense in depth: verify the final URL's origin.
+            if self._get_origin(response.final_url) != origin:
+                metadata = {
+                    "robots_url": robots_url,
+                    "http_status": status_code,
+                    "content_sha256": None,
+                }
 
-                content = response.read()
+                return None, RobotsDecision(
+                    allowed=False,
+                    status="redirect_rejected",
+                    reason=(
+                        "robots.txt redirected to a different origin."
+                    ),
+                ), metadata
 
-        except HTTPError as error:
-            if error.code in {301, 302, 303, 307, 308}:
+            content = response.content
+
+        except (SecureHTTPError, ValueError) as error:
+            status_code = (
+                error.status_code
+                if isinstance(error, SecureHTTPError)
+                else None
+            )
+
+            if status_code in REDIRECT_STATUS_CODES:
                 status = "redirect_rejected"
                 reason = "robots.txt redirect was rejected."
-            else:
+
+            elif status_code is not None:
                 status = "http_error"
-                reason = f"robots.txt returned HTTP {error.code}."
+                reason = f"robots.txt returned HTTP {status_code}."
+
+            else:
+                status = "unavailable"
+                reason = (
+                    f"Could not retrieve robots.txt: {error}."
+                )
 
             metadata = {
                 "robots_url": robots_url,
-                "http_status": error.code,
+                "http_status": status_code,
                 "content_sha256": None,
             }
 
@@ -247,21 +269,10 @@ class RobotsChecker:
                 reason=reason,
             ), metadata
 
-        except (TimeoutError, URLError, OSError) as error:
-            metadata = {
-                "robots_url": robots_url,
-                "http_status": None,
-                "content_sha256": None,
-            }
-
-            return None, RobotsDecision(
-                allowed=False,
-                status="unavailable",
-                reason=f"Could not retrieve robots.txt: {error}.",
-            ), metadata
-
+        # Calculate the SHA-256 hash of the retrieved robots.txt.
         content_hash = hashlib.sha256(content).hexdigest()
 
+        # Parse robots.txt rules.
         parser = RobotFileParser()
         parser.set_url(robots_url)
         parser.parse(
@@ -271,6 +282,7 @@ class RobotsChecker:
             ).splitlines()
         )
 
+        # Cache only successfully retrieved HTTP 200 responses.
         expires_at = monotonic() + self.cache_ttl_seconds
 
         self._cache[origin] = (

@@ -358,3 +358,148 @@ def test_fetch_content_returns_bytes_for_backward_compatibility(
 
     assert isinstance(result, bytes)
     assert result == b"Existing RSS-compatible response"
+
+
+
+def test_same_origin_redirect_is_allowed_in_strict_mode(monkeypatch):
+    from worldscope.ingestion.secure_http.connection import (
+        SecureHTTPConfig,
+    )
+
+    redirect_response = create_mock_response(
+        status=302,
+        content=b"",
+        headers={"Location": "/news"},
+    )
+    success_response = create_mock_response(content=b"Final content")
+
+    connections = iter(
+        [
+            create_mock_connection(redirect_response),
+            create_mock_connection(success_response),
+        ]
+    )
+
+    monkeypatch.setattr(
+        "worldscope.ingestion.secure_http.client.create_pinned_connection",
+        lambda url, config: next(connections),
+    )
+
+    client = SecureHTTPClient(
+        SecureHTTPConfig(same_origin_redirects_only=True)
+    )
+
+    result = client.fetch_content("https://example.com/article")
+
+    assert result == b"Final content"
+
+
+def test_cross_origin_redirect_is_rejected_in_strict_mode(monkeypatch):
+    from worldscope.ingestion.secure_http.client import SecureHTTPError
+    from worldscope.ingestion.secure_http.connection import (
+        SecureHTTPConfig,
+    )
+
+    redirect_response = create_mock_response(
+        status=302,
+        content=b"",
+        headers={"Location": "https://another.com/news"},
+    )
+
+    monkeypatch.setattr(
+        "worldscope.ingestion.secure_http.client.create_pinned_connection",
+        lambda url, config: create_mock_connection(redirect_response),
+    )
+
+    client = SecureHTTPClient(
+        SecureHTTPConfig(same_origin_redirects_only=True)
+    )
+
+    with pytest.raises(
+        SecureHTTPError,
+        match="Cross-origin redirects are not allowed",
+    ):
+        client.fetch_content("https://example.com/article")
+
+
+def test_cross_scheme_redirect_is_rejected_in_strict_mode(monkeypatch):
+    from worldscope.ingestion.secure_http.client import SecureHTTPError
+    from worldscope.ingestion.secure_http.connection import (
+        SecureHTTPConfig,
+    )
+
+    redirect_response = create_mock_response(
+        status=302,
+        content=b"",
+        headers={"Location": "http://example.com/news"},
+    )
+
+    monkeypatch.setattr(
+        "worldscope.ingestion.secure_http.client.create_pinned_connection",
+        lambda url, config: create_mock_connection(redirect_response),
+    )
+
+    client = SecureHTTPClient(
+        SecureHTTPConfig(same_origin_redirects_only=True)
+    )
+
+    with pytest.raises(
+        SecureHTTPError,
+        match="Cross-origin redirects are not allowed",
+    ):
+        client.fetch_content("https://example.com/article")
+
+
+def test_different_port_redirect_is_rejected_in_strict_mode(monkeypatch):
+    from worldscope.ingestion.secure_http.client import SecureHTTPError
+    from worldscope.ingestion.secure_http.connection import (
+        SecureHTTPConfig,
+    )
+
+    redirect_response = create_mock_response(
+        status=302,
+        content=b"",
+        headers={"Location": "https://example.com:8443/news"},
+    )
+
+    monkeypatch.setattr(
+        "worldscope.ingestion.secure_http.client.create_pinned_connection",
+        lambda url, config: create_mock_connection(redirect_response),
+    )
+
+    client = SecureHTTPClient(
+        SecureHTTPConfig(same_origin_redirects_only=True)
+    )
+
+    with pytest.raises(
+        SecureHTTPError,
+        match="Cross-origin redirects are not allowed",
+    ):
+        client.fetch_content("https://example.com/article")
+
+
+def test_default_configuration_allows_cross_origin_redirect(monkeypatch):
+    redirect_response = create_mock_response(
+        status=302,
+        content=b"",
+        headers={"Location": "https://another.com/news"},
+    )
+    success_response = create_mock_response(content=b"Final content")
+
+    connections = iter(
+        [
+            create_mock_connection(redirect_response),
+            create_mock_connection(success_response),
+        ]
+    )
+
+    monkeypatch.setattr(
+        "worldscope.ingestion.secure_http.client.create_pinned_connection",
+        lambda url, config: next(connections),
+    )
+
+    client = SecureHTTPClient()
+
+    result = client.fetch_content("https://example.com/article")
+
+    assert result == b"Final content"

@@ -19,6 +19,22 @@ READ_CHUNK_SIZE = 64 * 1024
 class SecureHTTPError(Exception):
     """Raised when a secure HTTP request cannot be completed safely."""
 
+    def __init__(
+        self,
+        message: str,
+        status_code: int | None = None,
+    ):
+        super().__init__(message)
+
+        if status_code is not None and (
+            not isinstance(status_code, int)
+            or isinstance(status_code, bool)
+            or not 100 <= status_code <= 599
+        ):
+            raise ValueError("Invalid HTTP status code.")
+
+        self.status_code = status_code
+
 
 @dataclass(frozen=True)
 class SecureHTTPResponse:
@@ -29,7 +45,7 @@ class SecureHTTPResponse:
     content_type: str | None
     final_url: str
 
-    def __post_init__(self) -> None:
+    def __post_init__(self):
         if not isinstance(self.content, bytes):
             raise TypeError("content must be bytes.")
 
@@ -56,6 +72,35 @@ class SecureHTTPClient:
 
         if not isinstance(self.config, SecureHTTPConfig):
             raise TypeError("config must be a SecureHTTPConfig instance.")
+
+    @staticmethod
+    def _is_same_origin(first_url: str, second_url: str) -> bool:
+        """Check whether two URLs share the same scheme, host, and port."""
+
+        first = urlsplit(first_url)
+        second = urlsplit(second_url)
+
+        first_scheme = first.scheme.lower()
+        second_scheme = second.scheme.lower()
+
+        first_hostname = first.hostname
+        second_hostname = second.hostname
+
+        if not first_hostname or not second_hostname:
+            return False
+
+        first_port = first.port or (
+            443 if first_scheme == "https" else 80
+        )
+        second_port = second.port or (
+            443 if second_scheme == "https" else 80
+        )
+
+        return (
+            first_scheme == second_scheme
+            and first_hostname.lower() == second_hostname.lower()
+            and first_port == second_port
+        )
 
     def _read_bounded_response(self, response) -> bytes:
         """Read a response without exceeding the configured size limit."""
@@ -141,24 +186,41 @@ class SecureHTTPClient:
 
                     if not location:
                         raise SecureHTTPError(
-                            "Redirect response did not include a Location header."
+                            "Redirect response did not include a Location header.",
+                            status_code=response.status,
                         )
 
                     if redirects_followed >= self.config.max_redirects:
                         raise SecureHTTPError(
-                            "Maximum redirect limit exceeded."
+                            "Maximum redirect limit exceeded.",
+                            status_code=response.status,
                         )
 
                     next_url = urljoin(current_url, location)
-                    current_url = validate_feed_url(next_url)
+                    validated_next_url = validate_feed_url(next_url)
 
+                    # Optionally enforce strict same-origin redirects.
+                    if (
+                        self.config.same_origin_redirects_only
+                        and not self._is_same_origin(
+                            current_url,
+                            validated_next_url,
+                        )
+                    ):
+                        raise SecureHTTPError(
+                            "Cross-origin redirects are not allowed.",
+                            status_code=response.status,
+                        )
+
+                    current_url = validated_next_url
                     redirects_followed += 1
                     continue
 
                 # Reject unsuccessful HTTP responses.
                 if not 200 <= response.status < 300:
                     raise SecureHTTPError(
-                        f"HTTP request failed with status {response.status}."
+                        f"HTTP request failed with status {response.status}.",
+                        status_code=response.status,
                     )
 
                 # Validate Content-Length if supplied by the server.
