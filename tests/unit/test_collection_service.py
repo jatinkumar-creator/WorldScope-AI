@@ -1,14 +1,21 @@
 
+from datetime import UTC, datetime, timedelta
 from unittest.mock import Mock
 
 import pytest
 
 from worldscope.database.article_repository import ArticleRepository
+from worldscope.database.content_retention_repository import (
+    ContentRetentionPermissionRepository,
+)
 from worldscope.ingestion.access_policy import (
     PolicyDecision,
     SourcePolicyValidator,
 )
 from worldscope.ingestion.models import NewsSource
+from worldscope.ingestion.retention_models import (
+    ContentRetentionPermission,
+)
 from worldscope.ingestion.rss.collection_service import (
     CollectionPolicyError,
     FeedCollectionError,
@@ -21,6 +28,69 @@ from worldscope.ingestion.rss.feed_fetcher import (
 from worldscope.ingestion.rss.feed_registry import RSSFeedRegistry
 from worldscope.ingestion.rss.models import RSSArticle, RSSFeed
 from worldscope.ingestion.source_registry import SourceRegistry
+
+
+def approve_retention(
+    repository,
+    content_type,
+    source_id="example-news",
+):
+    """Create an approved retention permission for unit testing."""
+
+    now = datetime.now(UTC)
+
+    permission = ContentRetentionPermission(
+        source_id=source_id,
+        content_type=content_type,
+        permission_status="approved",
+        evidence_reference="https://example.com/permission-evidence",
+        reviewed_by="test-reviewer",
+        reviewed_at_utc=now - timedelta(minutes=1),
+        expires_at_utc=now + timedelta(days=30),
+        notes="Approved for unit testing.",
+    )
+
+    return repository.save_permission(permission)
+
+
+def reject_retention(
+    repository,
+    content_type,
+    source_id="example-news",
+):
+    """Create a rejected retention permission for unit testing."""
+
+    permission = ContentRetentionPermission(
+        source_id=source_id,
+        content_type=content_type,
+        permission_status="rejected",
+        notes="Rejected for unit testing.",
+    )
+
+    return repository.save_permission(permission)
+
+
+def expire_retention(
+    repository,
+    content_type,
+    source_id="example-news",
+):
+    """Create an approved permission that has already expired."""
+
+    now = datetime.now(UTC)
+
+    permission = ContentRetentionPermission(
+        source_id=source_id,
+        content_type=content_type,
+        permission_status="approved",
+        evidence_reference="https://example.com/permission-evidence",
+        reviewed_by="test-reviewer",
+        reviewed_at_utc=now - timedelta(days=2),
+        expires_at_utc=now - timedelta(days=1),
+        notes="Expired permission for unit testing.",
+    )
+
+    return repository.save_permission(permission)
 
 
 @pytest.fixture
@@ -51,12 +121,12 @@ def collection_setup():
     feed_registry.add_feed(feed)
 
     source = NewsSource(
-    source_id="example-news",
-    name="Example News",
-    base_url="https://example.com",
-    country="IN",
-    languages=["en"],
-)
+        source_id="example-news",
+        name="Example News",
+        base_url="https://example.com",
+        country="IN",
+        languages=["en"],
+    )
 
     source_registry.get_source = Mock(return_value=source)
 
@@ -361,10 +431,18 @@ def test_collection_service_can_reset_deduplication(collection_setup):
     assert first_result == [article]
     assert second_result == [article]
 
-def test_collection_service_persists_articles(collection_setup, tmp_path):
-    """Persist collected article metadata in the SQLite database."""
 
-    repository = ArticleRepository(tmp_path / "test_worldscope.db")
+def test_collection_service_persists_articles(collection_setup, tmp_path):
+    """Persist collected article metadata with approved permission."""
+
+    database_path = tmp_path / "test_worldscope.db"
+
+    repository = ArticleRepository(database_path)
+    retention_repository = ContentRetentionPermissionRepository(
+        database_path
+    )
+
+    approve_retention(retention_repository, "metadata")
 
     service = RSSCollectionService(
         feed_registry=collection_setup["feed_registry"],
@@ -372,6 +450,7 @@ def test_collection_service_persists_articles(collection_setup, tmp_path):
         policy_validator=collection_setup["policy_validator"],
         fetcher=collection_setup["fetcher"],
         article_repository=repository,
+        retention_repository=retention_repository,
     )
 
     article = RSSArticle(
@@ -400,9 +479,16 @@ def test_collection_service_prevents_duplicate_database_records(
     collection_setup,
     tmp_path,
 ):
-    """Prevent duplicate records even after in-memory deduplication resets."""
+    """Prevent duplicate database records after deduplication resets."""
 
-    repository = ArticleRepository(tmp_path / "test_worldscope.db")
+    database_path = tmp_path / "test_worldscope.db"
+
+    repository = ArticleRepository(database_path)
+    retention_repository = ContentRetentionPermissionRepository(
+        database_path
+    )
+
+    approve_retention(retention_repository, "metadata")
 
     service = RSSCollectionService(
         feed_registry=collection_setup["feed_registry"],
@@ -410,6 +496,7 @@ def test_collection_service_prevents_duplicate_database_records(
         policy_validator=collection_setup["policy_validator"],
         fetcher=collection_setup["fetcher"],
         article_repository=repository,
+        retention_repository=retention_repository,
     )
 
     article = RSSArticle(
@@ -422,7 +509,7 @@ def test_collection_service_prevents_duplicate_database_records(
 
     first_result = service.collect_feed("example-feed")
 
-    # Simulate a later collection cycle with a fresh deduplication state.
+    # Simulate a later collection cycle with fresh deduplication state.
     service.deduplicator.reset()
 
     second_result = service.collect_feed("example-feed")
@@ -438,9 +525,16 @@ def test_collection_service_does_not_store_summary_by_default(
     collection_setup,
     tmp_path,
 ):
-    """Do not persist RSS summaries without explicit permission."""
+    """Do not persist RSS summaries without explicit excerpt permission."""
 
-    repository = ArticleRepository(tmp_path / "metadata_only.db")
+    database_path = tmp_path / "metadata_only.db"
+
+    repository = ArticleRepository(database_path)
+    retention_repository = ContentRetentionPermissionRepository(
+        database_path
+    )
+
+    approve_retention(retention_repository, "metadata")
 
     service = RSSCollectionService(
         feed_registry=collection_setup["feed_registry"],
@@ -448,6 +542,7 @@ def test_collection_service_does_not_store_summary_by_default(
         policy_validator=collection_setup["policy_validator"],
         fetcher=collection_setup["fetcher"],
         article_repository=repository,
+        retention_repository=retention_repository,
     )
 
     article = RSSArticle(
@@ -474,7 +569,15 @@ def test_collection_service_stores_permitted_excerpt(
 ):
     """Store an RSS summary when excerpt retention is explicitly approved."""
 
-    repository = ArticleRepository(tmp_path / "permitted_excerpt.db")
+    database_path = tmp_path / "permitted_excerpt.db"
+
+    repository = ArticleRepository(database_path)
+    retention_repository = ContentRetentionPermissionRepository(
+        database_path
+    )
+
+    approve_retention(retention_repository, "metadata")
+    approve_retention(retention_repository, "excerpt")
 
     source = collection_setup["source_registry"].get_source(
         "example-news"
@@ -490,6 +593,7 @@ def test_collection_service_stores_permitted_excerpt(
         policy_validator=collection_setup["policy_validator"],
         fetcher=collection_setup["fetcher"],
         article_repository=repository,
+        retention_repository=retention_repository,
     )
 
     article = RSSArticle(
@@ -510,3 +614,228 @@ def test_collection_service_stores_permitted_excerpt(
         saved_articles[0]["summary"]
         == "This excerpt has explicit retention permission."
     )
+
+
+def test_collection_service_does_not_persist_without_metadata_permission(
+    collection_setup,
+    tmp_path,
+):
+    """Do not persist an article when metadata permission is missing."""
+
+    database_path = tmp_path / "missing_metadata_permission.db"
+
+    repository = ArticleRepository(database_path)
+    retention_repository = ContentRetentionPermissionRepository(
+        database_path
+    )
+
+    service = RSSCollectionService(
+        feed_registry=collection_setup["feed_registry"],
+        source_registry=collection_setup["source_registry"],
+        policy_validator=collection_setup["policy_validator"],
+        fetcher=collection_setup["fetcher"],
+        article_repository=repository,
+        retention_repository=retention_repository,
+    )
+
+    article = RSSArticle(
+        source_id="example-news",
+        title="No metadata permission",
+        article_url="https://example.com/news/no-permission",
+    )
+
+    collection_setup["fetcher"].fetch_articles.return_value = [article]
+
+    collected_articles = service.collect_feed("example-feed")
+
+    assert collected_articles == [article]
+    assert repository.get_article_count() == 0
+    assert repository.get_articles_by_source("example-news") == []
+
+
+def test_collection_service_does_not_persist_with_rejected_metadata_permission(
+    collection_setup,
+    tmp_path,
+):
+    """Do not persist metadata when its latest permission is rejected."""
+
+    database_path = tmp_path / "rejected_metadata_permission.db"
+
+    repository = ArticleRepository(database_path)
+    retention_repository = ContentRetentionPermissionRepository(
+        database_path
+    )
+
+    reject_retention(retention_repository, "metadata")
+
+    service = RSSCollectionService(
+        feed_registry=collection_setup["feed_registry"],
+        source_registry=collection_setup["source_registry"],
+        policy_validator=collection_setup["policy_validator"],
+        fetcher=collection_setup["fetcher"],
+        article_repository=repository,
+        retention_repository=retention_repository,
+    )
+
+    article = RSSArticle(
+        source_id="example-news",
+        title="Rejected metadata permission",
+        article_url="https://example.com/news/rejected-permission",
+    )
+
+    collection_setup["fetcher"].fetch_articles.return_value = [article]
+
+    service.collect_feed("example-feed")
+
+    assert repository.get_article_count() == 0
+    assert repository.get_articles_by_source("example-news") == []
+
+
+def test_metadata_permission_does_not_authorize_excerpt_retention(
+    collection_setup,
+    tmp_path,
+):
+    """Metadata approval alone must not authorize storing an excerpt."""
+
+    database_path = tmp_path / "metadata_without_excerpt_permission.db"
+
+    repository = ArticleRepository(database_path)
+    retention_repository = ContentRetentionPermissionRepository(
+        database_path
+    )
+
+    approve_retention(retention_repository, "metadata")
+
+    source = collection_setup["source_registry"].get_source(
+        "example-news"
+    )
+
+    source.retention_mode = "permitted_excerpt"
+    source.store_excerpt = True
+    source.permission_status = "approved"
+
+    service = RSSCollectionService(
+        feed_registry=collection_setup["feed_registry"],
+        source_registry=collection_setup["source_registry"],
+        policy_validator=collection_setup["policy_validator"],
+        fetcher=collection_setup["fetcher"],
+        article_repository=repository,
+        retention_repository=retention_repository,
+    )
+
+    article = RSSArticle(
+        source_id="example-news",
+        title="Metadata permission only",
+        article_url="https://example.com/news/metadata-only-permission",
+        summary="This excerpt has no separate approval.",
+    )
+
+    collection_setup["fetcher"].fetch_articles.return_value = [article]
+
+    service.collect_feed("example-feed")
+
+    saved_articles = repository.get_articles_by_source("example-news")
+
+    assert len(saved_articles) == 1
+    assert saved_articles[0]["title"] == "Metadata permission only"
+    assert saved_articles[0]["summary"] is None
+
+
+def test_collection_service_does_not_store_rejected_excerpt(
+    collection_setup,
+    tmp_path,
+):
+    """Do not store an excerpt when its permission is rejected."""
+
+    database_path = tmp_path / "rejected_excerpt_permission.db"
+
+    repository = ArticleRepository(database_path)
+    retention_repository = ContentRetentionPermissionRepository(
+        database_path
+    )
+
+    approve_retention(retention_repository, "metadata")
+    reject_retention(retention_repository, "excerpt")
+
+    source = collection_setup["source_registry"].get_source(
+        "example-news"
+    )
+
+    source.retention_mode = "permitted_excerpt"
+    source.store_excerpt = True
+    source.permission_status = "approved"
+
+    service = RSSCollectionService(
+        feed_registry=collection_setup["feed_registry"],
+        source_registry=collection_setup["source_registry"],
+        policy_validator=collection_setup["policy_validator"],
+        fetcher=collection_setup["fetcher"],
+        article_repository=repository,
+        retention_repository=retention_repository,
+    )
+
+    article = RSSArticle(
+        source_id="example-news",
+        title="Rejected excerpt permission",
+        article_url="https://example.com/news/rejected-excerpt",
+        summary="This excerpt must not be stored.",
+    )
+
+    collection_setup["fetcher"].fetch_articles.return_value = [article]
+
+    service.collect_feed("example-feed")
+
+    saved_articles = repository.get_articles_by_source("example-news")
+
+    assert len(saved_articles) == 1
+    assert saved_articles[0]["summary"] is None
+
+
+def test_collection_service_does_not_store_expired_excerpt(
+    collection_setup,
+    tmp_path,
+):
+    """Do not store an excerpt when its permission has expired."""
+
+    database_path = tmp_path / "expired_excerpt_permission.db"
+
+    repository = ArticleRepository(database_path)
+    retention_repository = ContentRetentionPermissionRepository(
+        database_path
+    )
+
+    approve_retention(retention_repository, "metadata")
+    expire_retention(retention_repository, "excerpt")
+
+    source = collection_setup["source_registry"].get_source(
+        "example-news"
+    )
+
+    source.retention_mode = "permitted_excerpt"
+    source.store_excerpt = True
+    source.permission_status = "approved"
+
+    service = RSSCollectionService(
+        feed_registry=collection_setup["feed_registry"],
+        source_registry=collection_setup["source_registry"],
+        policy_validator=collection_setup["policy_validator"],
+        fetcher=collection_setup["fetcher"],
+        article_repository=repository,
+        retention_repository=retention_repository,
+    )
+
+    article = RSSArticle(
+        source_id="example-news",
+        title="Expired excerpt permission",
+        article_url="https://example.com/news/expired-excerpt",
+        summary="This excerpt permission has expired.",
+    )
+
+    collection_setup["fetcher"].fetch_articles.return_value = [article]
+
+    service.collect_feed("example-feed")
+
+    saved_articles = repository.get_articles_by_source("example-news")
+
+    assert len(saved_articles) == 1
+    assert saved_articles[0]["summary"] is None
