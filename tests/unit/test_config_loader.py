@@ -1,5 +1,6 @@
 
 import pytest
+import yaml
 
 from worldscope.ingestion.config_loader import load_source_config
 from worldscope.ingestion.source_registry import SourceRegistry
@@ -209,3 +210,85 @@ def test_bulk_registration_rejects_existing_source(approved_source=None):
         registry.add_sources([duplicate])
 
     assert registry.count() == 1
+
+
+def test_empty_yaml_document_rejected(tmp_path):
+    config_file = tmp_path / "sources.yaml"
+    config_file.write_text("", encoding="utf-8")
+
+    with pytest.raises(TypeError, match="YAML mapping"):
+        load_source_config(config_file)
+
+
+def test_missing_schema_version_rejected(tmp_path):
+    config_file = tmp_path / "sources.yaml"
+    config_file.write_text("sources: []", encoding="utf-8")
+
+    with pytest.raises(ValueError, match="schema version"):
+        load_source_config(config_file)
+
+
+def test_missing_sources_rejected(tmp_path):
+    config_file = tmp_path / "sources.yaml"
+    config_file.write_text("schema_version: 1", encoding="utf-8")
+
+    with pytest.raises(TypeError, match="YAML list"):
+        load_source_config(config_file)
+
+
+def test_review_status_defaults_are_applied(tmp_path):
+    config_file = tmp_path / "sources.yaml"
+
+    config_file.write_text(
+        """
+schema_version: 1
+sources:
+  - source_id: review_news
+    name: Review News
+    base_url: https://example.com
+    country: IN
+    languages: [en]
+        """,
+        encoding="utf-8",
+    )
+
+    sources = load_source_config(config_file)
+
+    assert sources[0].robots_review_status == "pending_review"
+    assert sources[0].terms_review_status == "pending_review"
+
+
+def test_invalid_source_configuration_rejected(tmp_path):
+    config_file = tmp_path / "sources.yaml"
+
+    config_file.write_text(
+        """
+schema_version: 1
+sources:
+  - source_id: invalid_news
+    name: Invalid News
+    base_url: invalid-url
+    country: IN
+    languages: [en]
+        """,
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ValueError, match="Invalid source at position 0"):
+        load_source_config(config_file)
+
+
+def test_invalid_yaml_syntax_rejected(tmp_path):
+    config_file = tmp_path / "sources.yaml"
+
+    config_file.write_text(
+        """
+schema_version: 1
+sources:
+  - source_id: [invalid
+        """,
+        encoding="utf-8",
+    )
+
+    with pytest.raises(yaml.YAMLError):
+        load_source_config(config_file)
