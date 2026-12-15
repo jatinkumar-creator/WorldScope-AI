@@ -3,13 +3,13 @@ from unittest.mock import Mock, patch
 
 import pytest
 
-from worldscope.ingestion.rss.secure_http_client import (
+from worldscope.ingestion.secure_http.connection import (
     PinnedHTTPConnection,
     PinnedHTTPSConnection,
 )
 
 
-@patch("worldscope.ingestion.rss.secure_http_client.socket.create_connection")
+@patch("worldscope.ingestion.secure_http.connection.socket.create_connection")
 def test_http_connects_to_pinned_ip(mock_create_connection):
     fake_socket = Mock()
     mock_create_connection.return_value = fake_socket
@@ -31,7 +31,7 @@ def test_http_connects_to_pinned_ip(mock_create_connection):
     assert connection.sock is fake_socket
 
 
-@patch("worldscope.ingestion.rss.secure_http_client.socket.create_connection")
+@patch("worldscope.ingestion.secure_http.connection.socket.create_connection")
 def test_https_connects_to_pinned_ip(mock_create_connection):
     fake_socket = Mock()
     mock_create_connection.return_value = fake_socket
@@ -83,7 +83,7 @@ def test_non_public_or_invalid_pinned_ip_is_rejected(pinned_ip):
         )
 
 
-@patch("worldscope.ingestion.rss.secure_http_client.socket.create_connection")
+@patch("worldscope.ingestion.secure_http.connection.socket.create_connection")
 def test_https_socket_is_closed_if_tls_handshake_fails(
     mock_create_connection,
 ):

@@ -8,6 +8,9 @@ from worldscope.ingestion.rss.feed_fetcher import (
     SecureRSSFeedFetcher,
 )
 from worldscope.ingestion.rss.models import RSSFeed
+from worldscope.ingestion.secure_http.connection import (
+    SecureHTTPConfig,
+)
 
 SAMPLE_FEED = b"""<?xml version="1.0" encoding="UTF-8"?>
 <rss version="2.0">
@@ -64,10 +67,6 @@ def test_fetcher_uses_default_configuration():
 
 
 def test_fetcher_accepts_custom_configuration():
-    from worldscope.ingestion.rss.secure_http_client import (
-        SecureHTTPConfig,
-    )
-
     config = SecureHTTPConfig(
         connect_timeout_seconds=8,
         read_timeout_seconds=15,
@@ -205,10 +204,6 @@ def test_redirect_limit_is_enforced(monkeypatch):
     )
     connection = create_mock_connection(response)
 
-    from worldscope.ingestion.rss.secure_http_client import (
-        SecureHTTPConfig,
-    )
-
     config = SecureHTTPConfig(max_redirects=0)
 
     monkeypatch.setattr(
@@ -295,10 +290,6 @@ def test_negative_content_length_is_rejected(monkeypatch):
 
 
 def test_declared_oversized_response_is_rejected(monkeypatch):
-    from worldscope.ingestion.rss.secure_http_client import (
-        SecureHTTPConfig,
-    )
-
     config = SecureHTTPConfig(max_response_bytes=10)
 
     response = create_mock_response(
@@ -324,10 +315,6 @@ def test_declared_oversized_response_is_rejected(monkeypatch):
 
 
 def test_actual_oversized_response_is_rejected(monkeypatch):
-    from worldscope.ingestion.rss.secure_http_client import (
-        SecureHTTPConfig,
-    )
-
     config = SecureHTTPConfig(max_response_bytes=10)
 
     response = create_mock_response(

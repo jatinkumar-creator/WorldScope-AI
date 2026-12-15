@@ -19,7 +19,7 @@ def make_dns_result(ip_address):
     )
 
 
-@patch("worldscope.ingestion.rss.network_security.socket.getaddrinfo")
+@patch("worldscope.ingestion.secure_http.network_security.socket.getaddrinfo")
 def test_public_ip_address_is_accepted(mock_getaddrinfo):
     mock_getaddrinfo.return_value = [
         make_dns_result("93.184.216.34")
@@ -45,7 +45,7 @@ def test_public_ip_address_is_accepted(mock_getaddrinfo):
         "fe80::1",
     ],
 )
-@patch("worldscope.ingestion.rss.network_security.socket.getaddrinfo")
+@patch("worldscope.ingestion.secure_http.network_security.socket.getaddrinfo")
 def test_non_public_ip_addresses_are_blocked(
     mock_getaddrinfo,
     ip_address,
@@ -60,7 +60,7 @@ def test_non_public_ip_addresses_are_blocked(
         )
 
 
-@patch("worldscope.ingestion.rss.network_security.socket.getaddrinfo")
+@patch("worldscope.ingestion.secure_http.network_security.socket.getaddrinfo")
 def test_mixed_public_and_private_dns_results_are_blocked(
     mock_getaddrinfo,
 ):
@@ -75,7 +75,7 @@ def test_mixed_public_and_private_dns_results_are_blocked(
         )
 
 
-@patch("worldscope.ingestion.rss.network_security.socket.getaddrinfo")
+@patch("worldscope.ingestion.secure_http.network_security.socket.getaddrinfo")
 def test_dns_resolution_failure_is_rejected(mock_getaddrinfo):
     mock_getaddrinfo.side_effect = socket.gaierror(
         "DNS resolution failed"
@@ -87,7 +87,7 @@ def test_dns_resolution_failure_is_rejected(mock_getaddrinfo):
         )
 
 
-@patch("worldscope.ingestion.rss.network_security.socket.getaddrinfo")
+@patch("worldscope.ingestion.secure_http.network_security.socket.getaddrinfo")
 def test_empty_dns_results_are_rejected(mock_getaddrinfo):
     mock_getaddrinfo.return_value = []
 
@@ -120,7 +120,7 @@ from worldscope.ingestion.rss.network_security import (
 )
 
 
-@patch("worldscope.ingestion.rss.network_security.socket.getaddrinfo")
+@patch("worldscope.ingestion.secure_http.network_security.socket.getaddrinfo")
 def test_resolve_public_destination_returns_structured_data(
     mock_getaddrinfo,
 ):
@@ -139,7 +139,7 @@ def test_resolve_public_destination_returns_structured_data(
     assert result.ip_addresses == ("93.184.216.34",)
 
 
-@patch("worldscope.ingestion.rss.network_security.socket.getaddrinfo")
+@patch("worldscope.ingestion.secure_http.network_security.socket.getaddrinfo")
 def test_http_destination_uses_default_port(mock_getaddrinfo):
     mock_getaddrinfo.return_value = [
         make_dns_result("93.184.216.34")
@@ -152,7 +152,7 @@ def test_http_destination_uses_default_port(mock_getaddrinfo):
     assert result.port == 80
 
 
-@patch("worldscope.ingestion.rss.network_security.socket.getaddrinfo")
+@patch("worldscope.ingestion.secure_http.network_security.socket.getaddrinfo")
 def test_custom_port_is_preserved(mock_getaddrinfo):
     mock_getaddrinfo.return_value = [
         make_dns_result("93.184.216.34")
@@ -165,7 +165,7 @@ def test_custom_port_is_preserved(mock_getaddrinfo):
     assert result.port == 8443
 
 
-@patch("worldscope.ingestion.rss.network_security.socket.getaddrinfo")
+@patch("worldscope.ingestion.secure_http.network_security.socket.getaddrinfo")
 def test_duplicate_dns_addresses_are_removed(mock_getaddrinfo):
     mock_getaddrinfo.return_value = [
         make_dns_result("93.184.216.34"),
@@ -179,7 +179,7 @@ def test_duplicate_dns_addresses_are_removed(mock_getaddrinfo):
     assert result.ip_addresses == ("93.184.216.34",)
 
 
-@patch("worldscope.ingestion.rss.network_security.socket.getaddrinfo")
+@patch("worldscope.ingestion.secure_http.network_security.socket.getaddrinfo")
 def test_multiple_public_dns_addresses_are_preserved(
     mock_getaddrinfo,
 ):
@@ -210,7 +210,7 @@ def test_resolved_destination_is_immutable():
         destination.hostname = "other.example.com"
 
 
-@patch("worldscope.ingestion.rss.network_security.socket.getaddrinfo")
+@patch("worldscope.ingestion.secure_http.network_security.socket.getaddrinfo")
 def test_existing_validator_remains_compatible(mock_getaddrinfo):
     mock_getaddrinfo.return_value = [
         make_dns_result("93.184.216.34")

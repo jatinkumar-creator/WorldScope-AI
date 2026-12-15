@@ -7,11 +7,11 @@ from urllib.parse import urljoin, urlsplit
 import feedparser
 
 from worldscope.ingestion.rss.models import RSSArticle, RSSFeed
-from worldscope.ingestion.rss.secure_http_client import (
+from worldscope.ingestion.rss.url_validator import validate_feed_url
+from worldscope.ingestion.secure_http.connection import (
     SecureHTTPConfig,
     create_pinned_connection,
 )
-from worldscope.ingestion.rss.url_validator import validate_feed_url
 
 REDIRECT_STATUS_CODES = {301, 302, 303, 307, 308}
 READ_CHUNK_SIZE = 64 * 1024

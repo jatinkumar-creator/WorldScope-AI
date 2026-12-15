@@ -6,7 +6,7 @@ import pytest
 from worldscope.ingestion.rss.network_security import (
     ResolvedDestination,
 )
-from worldscope.ingestion.rss.secure_http_client import (
+from worldscope.ingestion.secure_http.connection import (
     PinnedHTTPConnection,
     PinnedHTTPSConnection,
     SecureHTTPConfig,
@@ -17,7 +17,7 @@ PUBLIC_IP = "93.184.216.34"
 
 
 @patch(
-    "worldscope.ingestion.rss.secure_http_client.resolve_public_destination"
+    "worldscope.ingestion.secure_http.connection.resolve_public_destination"
 )
 def test_http_factory_uses_validated_ip(mock_resolve):
     mock_resolve.return_value = ResolvedDestination(
@@ -42,7 +42,7 @@ def test_http_factory_uses_validated_ip(mock_resolve):
 
 
 @patch(
-    "worldscope.ingestion.rss.secure_http_client.resolve_public_destination"
+    "worldscope.ingestion.secure_http.connection.resolve_public_destination"
 )
 def test_https_factory_uses_validated_ip(mock_resolve):
     mock_resolve.return_value = ResolvedDestination(
@@ -63,7 +63,7 @@ def test_https_factory_uses_validated_ip(mock_resolve):
 
 
 @patch(
-    "worldscope.ingestion.rss.secure_http_client.resolve_public_destination"
+    "worldscope.ingestion.secure_http.connection.resolve_public_destination"
 )
 def test_factory_uses_first_validated_ip(mock_resolve):
     mock_resolve.return_value = ResolvedDestination(
@@ -84,7 +84,7 @@ def test_factory_uses_first_validated_ip(mock_resolve):
 
 
 @patch(
-    "worldscope.ingestion.rss.secure_http_client.resolve_public_destination"
+    "worldscope.ingestion.secure_http.connection.resolve_public_destination"
 )
 def test_factory_preserves_custom_port(mock_resolve):
     mock_resolve.return_value = ResolvedDestination(
@@ -102,7 +102,7 @@ def test_factory_preserves_custom_port(mock_resolve):
 
 
 @patch(
-    "worldscope.ingestion.rss.secure_http_client.resolve_public_destination"
+    "worldscope.ingestion.secure_http.connection.resolve_public_destination"
 )
 def test_factory_uses_custom_configuration(mock_resolve):
     mock_resolve.return_value = ResolvedDestination(
@@ -137,7 +137,7 @@ def test_factory_rejects_invalid_urls(feed_url):
 
 
 @patch(
-    "worldscope.ingestion.rss.secure_http_client.resolve_public_destination"
+    "worldscope.ingestion.secure_http.connection.resolve_public_destination"
 )
 def test_factory_rejects_empty_validated_ip_list(mock_resolve):
     mock_resolve.return_value = ResolvedDestination(

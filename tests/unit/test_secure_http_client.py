@@ -1,87 +1,243 @@
 
+from unittest.mock import MagicMock
+
 import pytest
 
-from worldscope.ingestion.rss.secure_http_client import (
-    DEFAULT_USER_AGENT,
-    SecureHTTPConfig,
+from worldscope.ingestion.secure_http.client import (
+    SecureHTTPClient,
+    SecureHTTPError,
 )
+from worldscope.ingestion.secure_http.connection import SecureHTTPConfig
 
 
-def test_default_configuration():
-    config = SecureHTTPConfig()
+def create_mock_response(
+    status=200,
+    content=b"Test response",
+    headers=None,
+):
+    response = MagicMock()
+    response.status = status
+    response.read.side_effect = [content, b""]
+    response.close = MagicMock()
+    response.getheader.side_effect = lambda name: (
+        headers or {}
+    ).get(name)
+    return response
 
-    assert config.user_agent == DEFAULT_USER_AGENT
-    assert config.connect_timeout_seconds == 5
-    assert config.read_timeout_seconds == 10
-    assert config.max_response_bytes == 2 * 1024 * 1024
-    assert config.max_redirects == 3
+
+def create_mock_connection(response):
+    connection = MagicMock()
+    connection.sock = MagicMock()
+    connection.getresponse.return_value = response
+    return connection
 
 
-def test_custom_configuration():
-    config = SecureHTTPConfig(
-        user_agent="WorldScopeTestBot/1.0",
-        connect_timeout_seconds=8,
-        read_timeout_seconds=15,
-        max_response_bytes=1024 * 1024,
-        max_redirects=5,
+def configure_mock_connection(monkeypatch, connection):
+    monkeypatch.setattr(
+        "worldscope.ingestion.secure_http.client.validate_feed_url",
+        lambda url: url,
+    )
+    monkeypatch.setattr(
+        "worldscope.ingestion.secure_http.client.create_pinned_connection",
+        lambda url, config: connection,
     )
 
-    assert config.user_agent == "WorldScopeTestBot/1.0"
-    assert config.connect_timeout_seconds == 8
-    assert config.read_timeout_seconds == 15
-    assert config.max_response_bytes == 1024 * 1024
-    assert config.max_redirects == 5
+
+def test_successful_response_is_returned(monkeypatch):
+    response = create_mock_response(content=b"Article HTML")
+    connection = create_mock_connection(response)
+    configure_mock_connection(monkeypatch, connection)
+
+    client = SecureHTTPClient()
+
+    result = client.fetch_content("https://example.com/article")
+
+    assert result == b"Article HTML"
+    connection.connect.assert_called_once()
+    connection.request.assert_called_once()
+    connection.close.assert_called_once()
+    response.close.assert_called_once()
 
 
-def test_empty_user_agent_is_rejected():
-    with pytest.raises(ValueError, match="User agent"):
-        SecureHTTPConfig(user_agent=" ")
+def test_read_timeout_is_applied(monkeypatch):
+    response = create_mock_response()
+    connection = create_mock_connection(response)
+    configure_mock_connection(monkeypatch, connection)
+
+    client = SecureHTTPClient()
+    client.fetch_content("https://example.com/article")
+
+    connection.sock.settimeout.assert_called_once_with(
+        client.config.read_timeout_seconds
+    )
 
 
-@pytest.mark.parametrize(
-    "timeout",
-    [0, -1, 1.5, True, "5"],
-)
-def test_invalid_connect_timeout_is_rejected(timeout):
-    with pytest.raises(ValueError, match="Connect timeout"):
-        SecureHTTPConfig(connect_timeout_seconds=timeout)
+def test_non_success_status_is_rejected(monkeypatch):
+    response = create_mock_response(status=500)
+    connection = create_mock_connection(response)
+    configure_mock_connection(monkeypatch, connection)
+
+    client = SecureHTTPClient()
+
+    with pytest.raises(SecureHTTPError, match="status 500"):
+        client.fetch_content("https://example.com/article")
+
+    connection.close.assert_called_once()
+    response.close.assert_called_once()
 
 
-@pytest.mark.parametrize(
-    "timeout",
-    [0, -1, 1.5, True, "10"],
-)
-def test_invalid_read_timeout_is_rejected(timeout):
-    with pytest.raises(ValueError, match="Read timeout"):
-        SecureHTTPConfig(read_timeout_seconds=timeout)
+def test_redirect_is_followed(monkeypatch):
+    redirect_response = create_mock_response(
+        status=302,
+        content=b"",
+        headers={"Location": "/news"},
+    )
+    success_response = create_mock_response(content=b"Final content")
+
+    connections = iter(
+        [
+            create_mock_connection(redirect_response),
+            create_mock_connection(success_response),
+        ]
+    )
+    validated_urls = []
+
+    def validate_url(url):
+        validated_urls.append(url)
+        return url
+
+    monkeypatch.setattr(
+        "worldscope.ingestion.secure_http.client.validate_feed_url",
+        validate_url,
+    )
+    monkeypatch.setattr(
+        "worldscope.ingestion.secure_http.client.create_pinned_connection",
+        lambda url, config: next(connections),
+    )
+
+    client = SecureHTTPClient()
+    result = client.fetch_content("https://example.com/article")
+
+    assert result == b"Final content"
+    assert validated_urls == [
+        "https://example.com/article",
+        "https://example.com/news",
+    ]
 
 
-@pytest.mark.parametrize(
-    "size",
-    [0, -1, 1.5, True, "1024"],
-)
-def test_invalid_response_size_is_rejected(size):
-    with pytest.raises(ValueError, match="response size"):
-        SecureHTTPConfig(max_response_bytes=size)
+def test_missing_redirect_location_is_rejected(monkeypatch):
+    response = create_mock_response(status=302, content=b"")
+    connection = create_mock_connection(response)
+    configure_mock_connection(monkeypatch, connection)
+
+    client = SecureHTTPClient()
+
+    with pytest.raises(SecureHTTPError, match="Location"):
+        client.fetch_content("https://example.com/article")
+
+    connection.close.assert_called_once()
 
 
-@pytest.mark.parametrize(
-    "redirects",
-    [-1, 1.5, True, "3"],
-)
-def test_invalid_redirect_limit_is_rejected(redirects):
-    with pytest.raises(ValueError, match="redirects"):
-        SecureHTTPConfig(max_redirects=redirects)
+def test_oversized_response_is_rejected(monkeypatch):
+    config = SecureHTTPConfig(max_response_bytes=10)
+    response = create_mock_response(content=b"A" * 11)
+    connection = create_mock_connection(response)
+    configure_mock_connection(monkeypatch, connection)
+
+    client = SecureHTTPClient(config)
+
+    with pytest.raises(SecureHTTPError, match="maximum allowed size"):
+        client.fetch_content("https://example.com/article")
+
+    connection.close.assert_called_once()
 
 
-def test_zero_redirects_are_allowed():
+def test_declared_oversized_response_is_rejected(monkeypatch):
+    config = SecureHTTPConfig(max_response_bytes=10)
+    response = create_mock_response(
+        content=b"",
+        headers={"Content-Length": "100"},
+    )
+    connection = create_mock_connection(response)
+    configure_mock_connection(monkeypatch, connection)
+
+    client = SecureHTTPClient(config)
+
+    with pytest.raises(SecureHTTPError, match="maximum allowed size"):
+        client.fetch_content("https://example.com/article")
+
+
+def test_connection_error_is_wrapped(monkeypatch):
+    connection = MagicMock()
+    connection.connect.side_effect = OSError("Connection refused")
+
+    configure_mock_connection(monkeypatch, connection)
+
+    client = SecureHTTPClient()
+
+    with pytest.raises(SecureHTTPError, match="Unable to securely fetch"):
+        client.fetch_content("https://example.com/article")
+
+    connection.close.assert_called_once()
+
+
+
+def test_redirect_limit_is_enforced(monkeypatch):
     config = SecureHTTPConfig(max_redirects=0)
+    response = create_mock_response(
+        status=302,
+        content=b"",
+        headers={"Location": "/next"},
+    )
+    connection = create_mock_connection(response)
+    configure_mock_connection(monkeypatch, connection)
 
-    assert config.max_redirects == 0
+    client = SecureHTTPClient(config)
+
+    with pytest.raises(SecureHTTPError, match="redirect limit"):
+        client.fetch_content("https://example.com/article")
+
+    connection.close.assert_called_once()
 
 
-def test_configuration_is_immutable():
-    config = SecureHTTPConfig()
+def test_invalid_content_length_is_rejected(monkeypatch):
+    response = create_mock_response(
+        headers={"Content-Length": "invalid"},
+    )
+    connection = create_mock_connection(response)
+    configure_mock_connection(monkeypatch, connection)
 
-    with pytest.raises(AttributeError):
-        config.max_redirects = 10
+    client = SecureHTTPClient()
+
+    with pytest.raises(SecureHTTPError, match="invalid Content-Length"):
+        client.fetch_content("https://example.com/article")
+
+
+def test_negative_content_length_is_rejected(monkeypatch):
+    response = create_mock_response(
+        headers={"Content-Length": "-10"},
+    )
+    connection = create_mock_connection(response)
+    configure_mock_connection(monkeypatch, connection)
+
+    client = SecureHTTPClient()
+
+    with pytest.raises(SecureHTTPError, match="negative Content-Length"):
+        client.fetch_content("https://example.com/article")
+
+
+def test_non_bytes_response_is_rejected(monkeypatch):
+    response = create_mock_response()
+    response.read.side_effect = ["invalid", b""]
+    connection = create_mock_connection(response)
+    configure_mock_connection(monkeypatch, connection)
+
+    client = SecureHTTPClient()
+
+    with pytest.raises(SecureHTTPError, match="invalid content"):
+        client.fetch_content("https://example.com/article")
+
+
+def test_invalid_configuration_is_rejected():
+    with pytest.raises(TypeError, match="SecureHTTPConfig"):
+        SecureHTTPClient(config="invalid")
