@@ -323,3 +323,57 @@ def test_rss_collection_does_not_persist_excerpt_when_source_flag_disabled(
         article["summary"] is None
         for article in stored_articles
     )
+
+
+def test_rss_collection_does_not_persist_with_rejected_metadata_permission(
+    rss_collection_environment,
+):
+    """Rejected metadata permission must prevent article persistence."""
+
+    service = rss_collection_environment["service"]
+    article_repository = rss_collection_environment["article_repository"]
+    retention_repository = rss_collection_environment["retention_repository"]
+
+    rejected_permission = ContentRetentionPermission(
+        source_id="example-news",
+        content_type="metadata",
+        permission_status="rejected",
+        notes="Metadata retention permission rejected for testing.",
+    )
+
+    retention_repository.save_permission(rejected_permission)
+
+    articles = service.collect_feed("example-feed")
+
+    assert len(articles) == 2
+    assert article_repository.get_article_count() == 0
+
+
+def test_rss_collection_does_not_persist_with_expired_metadata_permission(
+    rss_collection_environment,
+):
+    """Expired metadata permission must prevent article persistence."""
+
+    service = rss_collection_environment["service"]
+    article_repository = rss_collection_environment["article_repository"]
+    retention_repository = rss_collection_environment["retention_repository"]
+
+    now = datetime.now(UTC)
+
+    expired_permission = ContentRetentionPermission(
+        source_id="example-news",
+        content_type="metadata",
+        permission_status="approved",
+        evidence_reference="https://example.com/permission",
+        reviewed_by="integration-test",
+        reviewed_at_utc=now - timedelta(days=30),
+        expires_at_utc=now - timedelta(days=1),
+        notes="Expired metadata permission for testing.",
+    )
+
+    retention_repository.save_permission(expired_permission)
+
+    articles = service.collect_feed("example-feed")
+
+    assert len(articles) == 2
+    assert article_repository.get_article_count() == 0
