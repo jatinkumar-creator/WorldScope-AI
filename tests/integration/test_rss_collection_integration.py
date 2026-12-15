@@ -1,8 +1,17 @@
 
+from datetime import UTC, datetime, timedelta
+
 import pytest
 
+from worldscope.database.article_repository import ArticleRepository
+from worldscope.database.content_retention_repository import (
+    ContentRetentionPermissionRepository,
+)
 from worldscope.ingestion.access_policy import SourcePolicyValidator
 from worldscope.ingestion.models import NewsSource
+from worldscope.ingestion.retention_models import (
+    ContentRetentionPermission,
+)
 from worldscope.ingestion.rss.collection_service import (
     CollectionPolicyError,
     FeedCollectionError,
@@ -35,7 +44,7 @@ RSS_XML = b"""<?xml version="1.0" encoding="UTF-8"?>
 
 
 @pytest.fixture
-def rss_collection_environment(monkeypatch):
+def rss_collection_environment(monkeypatch, tmp_path):
     """Build the real RSS collection pipeline without external networking."""
 
     source_registry = SourceRegistry()
@@ -73,11 +82,22 @@ def rss_collection_environment(monkeypatch):
         lambda feed_url: RSS_XML,
     )
 
+    # Use isolated SQLite databases for each test.
+    article_repository = ArticleRepository(
+        tmp_path / "articles.db"
+    )
+
+    retention_repository = ContentRetentionPermissionRepository(
+        tmp_path / "permissions.db"
+    )
+
     service = RSSCollectionService(
         feed_registry=feed_registry,
         source_registry=source_registry,
         policy_validator=SourcePolicyValidator(),
         fetcher=fetcher,
+        article_repository=article_repository,
+        retention_repository=retention_repository,
     )
 
     return {
@@ -85,7 +105,24 @@ def rss_collection_environment(monkeypatch):
         "feed": feed,
         "fetcher": fetcher,
         "source": source,
+        "article_repository": article_repository,
+        "retention_repository": retention_repository,
     }
+
+
+def create_approved_permission(content_type: str):
+    """Create a currently valid retention approval for testing."""
+
+    return ContentRetentionPermission(
+        source_id="example-news",
+        content_type=content_type,
+        permission_status="approved",
+        evidence_reference="https://example.com/permission",
+        reviewed_by="integration-test",
+        reviewed_at_utc=datetime.now(UTC) - timedelta(minutes=5),
+        expires_at_utc=datetime.now(UTC) + timedelta(days=30),
+        notes="Approved for integration testing.",
+    )
 
 
 def test_rss_collection_end_to_end(rss_collection_environment):
@@ -149,7 +186,6 @@ def test_rss_collection_rejects_unapproved_terms_review(
         service.collect_feed("example-feed")
 
 
-
 def test_rss_collection_rejects_disabled_feed(
     rss_collection_environment,
 ):
@@ -171,3 +207,50 @@ def test_rss_collection_rejects_disabled_feed(
     with pytest.raises(FeedCollectionError):
         service.collect_feed("disabled-feed")
 
+
+def test_rss_collection_does_not_persist_without_metadata_permission(
+    rss_collection_environment,
+):
+    """Metadata approval is required before articles can be persisted."""
+
+    service = rss_collection_environment["service"]
+    article_repository = rss_collection_environment["article_repository"]
+
+    # No metadata permission is recorded.
+    articles = service.collect_feed("example-feed")
+
+    # Articles can be collected transiently.
+    assert len(articles) == 2
+
+    # But none can be persisted without metadata approval.
+    assert article_repository.get_article_count() == 0
+
+
+def test_rss_collection_persists_without_excerpt_when_excerpt_permission_missing(
+    rss_collection_environment,
+):
+    """Articles are stored without summaries when excerpt is not approved."""
+
+    service = rss_collection_environment["service"]
+    article_repository = rss_collection_environment["article_repository"]
+    retention_repository = rss_collection_environment["retention_repository"]
+
+    # Approve metadata retention only.
+    retention_repository.save_permission(
+        create_approved_permission("metadata")
+    )
+
+    # Deliberately do not approve excerpt retention.
+    articles = service.collect_feed("example-feed")
+
+    stored_articles = article_repository.get_articles_by_source(
+        "example-news"
+    )
+
+    assert len(articles) == 2
+    assert len(stored_articles) == 2
+
+    assert all(
+        article["summary"] is None
+        for article in stored_articles
+    )
