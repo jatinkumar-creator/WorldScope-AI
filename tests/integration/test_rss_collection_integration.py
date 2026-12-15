@@ -254,3 +254,72 @@ def test_rss_collection_persists_without_excerpt_when_excerpt_permission_missing
         article["summary"] is None
         for article in stored_articles
     )
+
+
+def test_rss_collection_persists_excerpt_when_approved(
+    rss_collection_environment,
+):
+    """Persist summaries when metadata and excerpt are approved."""
+
+    service = rss_collection_environment["service"]
+    source = rss_collection_environment["source"]
+    article_repository = rss_collection_environment["article_repository"]
+    retention_repository = rss_collection_environment["retention_repository"]
+
+    # Both publisher policy and database permission must allow excerpts.
+    source.store_excerpt = True
+    source.retention_mode = "permitted_excerpt"
+
+    retention_repository.save_permission(
+        create_approved_permission("metadata")
+    )
+    retention_repository.save_permission(
+        create_approved_permission("excerpt")
+    )
+
+    articles = service.collect_feed("example-feed")
+
+    stored_articles = article_repository.get_articles_by_source(
+        "example-news"
+    )
+
+    assert len(articles) == 2
+    assert len(stored_articles) == 2
+
+    assert all(
+        article["summary"] is not None
+        for article in stored_articles
+    )
+
+
+def test_rss_collection_does_not_persist_excerpt_when_source_flag_disabled(
+    rss_collection_environment,
+):
+    """Do not persist summaries when the publisher excerpt flag is disabled."""
+
+    service = rss_collection_environment["service"]
+    source = rss_collection_environment["source"]
+    article_repository = rss_collection_environment["article_repository"]
+    retention_repository = rss_collection_environment["retention_repository"]
+
+    source.store_excerpt = False
+
+    retention_repository.save_permission(
+        create_approved_permission("metadata")
+    )
+    retention_repository.save_permission(
+        create_approved_permission("excerpt")
+    )
+
+    service.collect_feed("example-feed")
+
+    stored_articles = article_repository.get_articles_by_source(
+        "example-news"
+    )
+
+    assert len(stored_articles) == 2
+
+    assert all(
+        article["summary"] is None
+        for article in stored_articles
+    )
