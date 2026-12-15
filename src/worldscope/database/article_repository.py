@@ -6,14 +6,19 @@ from pathlib import Path
 from worldscope.database.article_models import StoredArticle
 
 DEFAULT_DATABASE_PATH = (
-    Path(__file__).resolve().parents[3] / "data" / "worldscope.db"
+    Path(__file__).resolve().parents[3]
+    / "data"
+    / "worldscope.db"
 )
 
 
 class ArticleRepository:
     """Handles SQLite persistence and retrieval of news articles."""
 
-    def __init__(self, database_path: Path | str = DEFAULT_DATABASE_PATH):
+    def __init__(
+        self,
+        database_path: Path | str = DEFAULT_DATABASE_PATH,
+    ):
         self.database_path = Path(database_path)
 
         self.database_path.parent.mkdir(
@@ -23,7 +28,7 @@ class ArticleRepository:
 
         self.initialize_database()
 
-    def _connect(self):
+    def _connect(self) -> sqlite3.Connection:
         """Create and return a SQLite database connection."""
 
         connection = sqlite3.connect(self.database_path)
@@ -31,7 +36,7 @@ class ArticleRepository:
 
         return connection
 
-    def initialize_database(self):
+    def initialize_database(self) -> None:
         """Create database tables and apply backward-compatible migrations."""
 
         with self._connect() as connection:
@@ -82,19 +87,25 @@ class ArticleRepository:
             )
 
     @staticmethod
-    def _serialize_timestamp(value: datetime | None) -> str | None:
+    def _serialize_timestamp(
+        value: datetime | None,
+    ) -> str | None:
         """Convert a datetime into an ISO-8601 UTC string."""
 
         if value is None:
             return None
 
         if value.tzinfo is None or value.utcoffset() is None:
-            raise ValueError("Timestamp must be timezone-aware.")
+            raise ValueError(
+                "Timestamp must be timezone-aware."
+            )
 
         return value.astimezone(UTC).isoformat()
 
     @staticmethod
-    def _deserialize_timestamp(value: str | None) -> datetime | None:
+    def _deserialize_timestamp(
+        value: str | None,
+    ) -> datetime | None:
         """Convert an ISO-8601 timestamp string into a datetime."""
 
         if value is None:
@@ -103,7 +114,9 @@ class ArticleRepository:
         timestamp = datetime.fromisoformat(value)
 
         if timestamp.tzinfo is None or timestamp.utcoffset() is None:
-            raise ValueError("Stored timestamp must be timezone-aware.")
+            raise ValueError(
+                "Stored timestamp must be timezone-aware."
+            )
 
         return timestamp.astimezone(UTC)
 
@@ -112,26 +125,43 @@ class ArticleRepository:
         """Ensure that the supplied object is a StoredArticle."""
 
         if not isinstance(article, StoredArticle):
-            raise TypeError("Article must be a StoredArticle object.")
+            raise TypeError(
+                "Article must be a StoredArticle object."
+            )
 
     @staticmethod
     def _validate_article_id(article_id: int) -> None:
         """Validate an article database ID."""
 
-        if not isinstance(article_id, int) or isinstance(article_id, bool):
-            raise TypeError("Article ID must be an integer.")
+        if (
+            not isinstance(article_id, int)
+            or isinstance(article_id, bool)
+        ):
+            raise TypeError(
+                "Article ID must be an integer."
+            )
 
         if article_id <= 0:
-            raise ValueError("Article ID must be positive.")
+            raise ValueError(
+                "Article ID must be positive."
+            )
 
     @staticmethod
     def _validate_source_id(source_id: str) -> None:
         """Validate a publisher/source ID."""
 
-        if not isinstance(source_id, str) or not source_id.strip():
-            raise ValueError("Source ID cannot be empty.")
+        if (
+            not isinstance(source_id, str)
+            or not source_id.strip()
+        ):
+            raise ValueError(
+                "Source ID cannot be empty."
+            )
 
-    def save_article(self, article: StoredArticle) -> int:
+    def save_article(
+        self,
+        article: StoredArticle,
+    ) -> int:
         """Save an article and return its database ID."""
 
         self._validate_article(article)
@@ -163,7 +193,9 @@ class ArticleRepository:
                     article.title,
                     article.article_url,
                     article.normalized_url,
-                    self._serialize_timestamp(article.published_at_utc),
+                    self._serialize_timestamp(
+                        article.published_at_utc
+                    ),
                     article.author,
                     article.summary,
                     article.full_text,
@@ -173,7 +205,10 @@ class ArticleRepository:
 
             return cursor.lastrowid
 
-    def save_article_if_new(self, article: StoredArticle) -> int | None:
+    def save_article_if_new(
+        self,
+        article: StoredArticle,
+    ) -> int | None:
         """Save an article only if its normalized URL is not already stored."""
 
         self._validate_article(article)
@@ -205,7 +240,9 @@ class ArticleRepository:
                     article.title,
                     article.article_url,
                     article.normalized_url,
-                    self._serialize_timestamp(article.published_at_utc),
+                    self._serialize_timestamp(
+                        article.published_at_utc
+                    ),
                     article.author,
                     article.summary,
                     article.full_text,
@@ -218,7 +255,58 @@ class ArticleRepository:
 
             return cursor.lastrowid
 
-    def get_article(self, article_id: int) -> dict | None:
+    def update_article_full_text(
+        self,
+        normalized_url: str,
+        full_text: str,
+    ) -> bool:
+        """
+        Update only the full text of an existing article.
+
+        Returns:
+            True if an article was updated.
+            False if no article matched the normalized URL.
+        """
+
+        if not isinstance(normalized_url, str):
+            raise TypeError(
+                "Normalized URL must be a string."
+            )
+
+        if not normalized_url.strip():
+            raise ValueError(
+                "Normalized URL cannot be empty."
+            )
+
+        if not isinstance(full_text, str):
+            raise TypeError(
+                "Full text must be a string."
+            )
+
+        if not full_text.strip():
+            raise ValueError(
+                "Full text cannot be empty."
+            )
+
+        with self._connect() as connection:
+            cursor = connection.execute(
+                """
+                UPDATE articles
+                SET full_text = ?
+                WHERE normalized_url = ?
+                """,
+                (
+                    full_text.strip(),
+                    normalized_url.strip(),
+                ),
+            )
+
+            return cursor.rowcount > 0
+
+    def get_article(
+        self,
+        article_id: int,
+    ) -> dict | None:
         """Retrieve an article using its database ID."""
 
         self._validate_article_id(article_id)
@@ -235,7 +323,10 @@ class ArticleRepository:
 
             return dict(row) if row is not None else None
 
-    def get_articles_by_source(self, source_id: str) -> list[dict]:
+    def get_articles_by_source(
+        self,
+        source_id: str,
+    ) -> list[dict]:
         """Retrieve all articles belonging to a source."""
 
         self._validate_source_id(source_id)
@@ -248,10 +339,13 @@ class ArticleRepository:
                 WHERE source_id = ?
                 ORDER BY collected_at_utc DESC
                 """,
-                (source_id,),
+                (source_id.strip(),),
             ).fetchall()
 
-            return [dict(row) for row in rows]
+            return [
+                dict(row)
+                for row in rows
+            ]
 
     def get_article_count(self) -> int:
         """Return the total number of stored articles."""
