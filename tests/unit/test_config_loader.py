@@ -292,3 +292,146 @@ sources:
 
     with pytest.raises(yaml.YAMLError):
         load_source_config(config_file)
+
+
+def test_global_collection_policy_defaults_are_applied(tmp_path):
+    config_file = tmp_path / "sources.yaml"
+
+    config_file.write_text(
+        """
+schema_version: 1
+collection_policy:
+  schedule_mode: fixed
+  retention_mode: permitted_excerpt
+sources:
+  - source_id: global_news
+    name: Global News
+    base_url: https://example.com
+    country: IN
+    languages: [en]
+        """,
+        encoding="utf-8",
+    )
+
+    sources = load_source_config(config_file)
+
+    assert sources[0].schedule_mode == "fixed"
+    assert sources[0].retention_mode == "permitted_excerpt"
+
+    # A retention preference must not grant storage permission.
+    assert sources[0].store_excerpt is False
+    assert sources[0].store_full_text is False
+
+
+def test_source_policy_overrides_global_defaults(tmp_path):
+    config_file = tmp_path / "sources.yaml"
+
+    config_file.write_text(
+        """
+schema_version: 1
+collection_policy:
+  schedule_mode: fixed
+  retention_mode: metadata_only
+sources:
+  - source_id: override_news
+    name: Override News
+    base_url: https://example.com
+    country: IN
+    languages: [en]
+    schedule_mode: adaptive
+    retention_mode: permitted_excerpt
+        """,
+        encoding="utf-8",
+    )
+
+    sources = load_source_config(config_file)
+
+    assert sources[0].schedule_mode == "adaptive"
+    assert sources[0].retention_mode == "permitted_excerpt"
+
+
+def test_invalid_collection_policy_type_rejected(tmp_path):
+    config_file = tmp_path / "sources.yaml"
+
+    config_file.write_text(
+        """
+schema_version: 1
+collection_policy: invalid
+sources: []
+        """,
+        encoding="utf-8",
+    )
+
+    with pytest.raises(TypeError, match="collection_policy"):
+        load_source_config(config_file)
+
+
+def test_unsupported_global_schedule_mode_rejected(tmp_path):
+    config_file = tmp_path / "sources.yaml"
+
+    config_file.write_text(
+        """
+schema_version: 1
+collection_policy:
+  schedule_mode: unsupported
+sources: []
+        """,
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ValueError, match="schedule_mode"):
+        load_source_config(config_file)
+
+def test_unsupported_collection_policy_key_rejected(tmp_path):
+    config_file = tmp_path / "sources.yaml"
+
+    config_file.write_text(
+        """
+schema_version: 1
+collection_policy:
+  unknown_setting: true
+sources: []
+        """,
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ValueError, match="Unsupported collection policy keys"):
+        load_source_config(config_file)
+
+def test_unsupported_global_retention_mode_rejected(tmp_path):
+    config_file = tmp_path / "sources.yaml"
+
+    config_file.write_text(
+        """
+schema_version: 1
+collection_policy:
+  retention_mode: unsupported
+sources: []
+        """,
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ValueError, match="retention_mode"):
+        load_source_config(config_file)
+
+def test_empty_collection_policy_is_allowed(tmp_path):
+    config_file = tmp_path / "sources.yaml"
+
+    config_file.write_text(
+        """
+schema_version: 1
+collection_policy: {}
+sources:
+  - source_id: default_news
+    name: Default News
+    base_url: https://example.com
+    country: IN
+    languages: [en]
+        """,
+        encoding="utf-8",
+    )
+
+    sources = load_source_config(config_file)
+
+    assert sources[0].schedule_mode == "adaptive"
+    assert sources[0].retention_mode == "metadata_only"

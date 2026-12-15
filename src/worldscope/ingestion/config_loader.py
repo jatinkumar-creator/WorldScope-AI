@@ -3,7 +3,11 @@ from pathlib import Path
 
 import yaml
 
-from worldscope.ingestion.models import NewsSource
+from worldscope.ingestion.models import (
+    ALLOWED_RETENTION_MODES,
+    ALLOWED_SCHEDULE_MODES,
+    NewsSource,
+)
 
 
 def load_source_config(file_path: str | Path) -> list[NewsSource]:
@@ -25,6 +29,41 @@ def load_source_config(file_path: str | Path) -> list[NewsSource]:
     if config.get("schema_version") != 1:
         raise ValueError("Unsupported or missing schema version.")
 
+    # Validate optional global collection policy.
+    collection_policy = config.get("collection_policy", {})
+
+    if not isinstance(collection_policy, dict):
+        raise TypeError("'collection_policy' must be a YAML mapping.")
+
+    allowed_policy_keys = {
+        "schedule_mode",
+        "retention_mode",
+    }
+
+    unsupported_keys = set(collection_policy) - allowed_policy_keys
+
+    if unsupported_keys:
+        raise ValueError(
+            "Unsupported collection policy keys: "
+            f"{', '.join(sorted(unsupported_keys))}"
+        )
+
+    global_schedule_mode = collection_policy.get("schedule_mode")
+
+    if (
+        global_schedule_mode is not None
+        and global_schedule_mode not in ALLOWED_SCHEDULE_MODES
+    ):
+        raise ValueError("Invalid global schedule_mode.")
+
+    global_retention_mode = collection_policy.get("retention_mode")
+
+    if (
+        global_retention_mode is not None
+        and global_retention_mode not in ALLOWED_RETENTION_MODES
+    ):
+        raise ValueError("Invalid global retention_mode.")
+
     sources_data = config.get("sources")
 
     if not isinstance(sources_data, list):
@@ -38,9 +77,20 @@ def load_source_config(file_path: str | Path) -> list[NewsSource]:
                 f"Source at position {index} must be a mapping."
             )
 
-        # Apply safe defaults for source review statuses.
         source_data = source_data.copy()
 
+        # Apply global defaults without overriding publisher settings.
+        source_data.setdefault(
+            "schedule_mode",
+            global_schedule_mode or "adaptive",
+        )
+
+        source_data.setdefault(
+            "retention_mode",
+            global_retention_mode or "metadata_only",
+        )
+
+        # Apply safe defaults for source review statuses.
         source_data.setdefault(
             "robots_review_status",
             "pending_review",
