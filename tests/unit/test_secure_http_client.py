@@ -6,6 +6,7 @@ import pytest
 from worldscope.ingestion.secure_http.client import (
     SecureHTTPClient,
     SecureHTTPError,
+    SecureHTTPResponse,
 )
 from worldscope.ingestion.secure_http.connection import SecureHTTPConfig
 
@@ -241,3 +242,119 @@ def test_non_bytes_response_is_rejected(monkeypatch):
 def test_invalid_configuration_is_rejected():
     with pytest.raises(TypeError, match="SecureHTTPConfig"):
         SecureHTTPClient(config="invalid")
+
+
+
+def test_fetch_response_returns_content_and_metadata(monkeypatch):
+    response = create_mock_response(
+        content=b"<html><body>WorldScope AI</body></html>",
+        headers={
+            "Content-Type": "text/html; charset=utf-8",
+        },
+    )
+    connection = create_mock_connection(response)
+    configure_mock_connection(monkeypatch, connection)
+
+    result = SecureHTTPClient().fetch_response(
+        "https://example.com/news"
+    )
+
+    assert isinstance(result, SecureHTTPResponse)
+    assert result.content == b"<html><body>WorldScope AI</body></html>"
+    assert result.status_code == 200
+    assert result.content_type == "text/html; charset=utf-8"
+    assert result.final_url == "https://example.com/news"
+
+    response.close.assert_called_once()
+    connection.close.assert_called_once()
+
+
+def test_fetch_response_returns_final_url_after_redirect(monkeypatch):
+    redirect_response = create_mock_response(
+        status=302,
+        content=b"",
+        headers={"Location": "/articles/worldscope"},
+    )
+
+    final_response = create_mock_response(
+        content=b"<html>Article content</html>",
+        headers={"Content-Type": "text/html"},
+    )
+
+    redirect_connection = create_mock_connection(redirect_response)
+    final_connection = create_mock_connection(final_response)
+
+    connections = [
+        redirect_connection,
+        final_connection,
+    ]
+
+    validated_urls = []
+
+    def mock_validate_url(url):
+        validated_urls.append(url)
+        return url
+
+    def mock_create_connection(url, config):
+        return connections.pop(0)
+
+    monkeypatch.setattr(
+        "worldscope.ingestion.secure_http.client.validate_feed_url",
+        mock_validate_url,
+    )
+
+    monkeypatch.setattr(
+        "worldscope.ingestion.secure_http.client.create_pinned_connection",
+        mock_create_connection,
+    )
+
+    result = SecureHTTPClient().fetch_response(
+        "https://example.com/news"
+    )
+
+    assert result.final_url == "https://example.com/articles/worldscope"
+    assert result.content == b"<html>Article content</html>"
+    assert result.status_code == 200
+
+    assert validated_urls == [
+        "https://example.com/news",
+        "https://example.com/articles/worldscope",
+    ]
+
+    redirect_response.close.assert_called_once()
+    redirect_connection.close.assert_called_once()
+
+    final_response.close.assert_called_once()
+    final_connection.close.assert_called_once()
+
+
+def test_fetch_response_supports_missing_content_type(monkeypatch):
+    response = create_mock_response(
+        content=b"Article content",
+    )
+    connection = create_mock_connection(response)
+    configure_mock_connection(monkeypatch, connection)
+
+    result = SecureHTTPClient().fetch_response(
+        "https://example.com/news"
+    )
+
+    assert result.content == b"Article content"
+    assert result.content_type is None
+
+
+def test_fetch_content_returns_bytes_for_backward_compatibility(
+    monkeypatch,
+):
+    response = create_mock_response(
+        content=b"Existing RSS-compatible response",
+    )
+    connection = create_mock_connection(response)
+    configure_mock_connection(monkeypatch, connection)
+
+    result = SecureHTTPClient().fetch_content(
+        "https://example.com/feed.xml"
+    )
+
+    assert isinstance(result, bytes)
+    assert result == b"Existing RSS-compatible response"
