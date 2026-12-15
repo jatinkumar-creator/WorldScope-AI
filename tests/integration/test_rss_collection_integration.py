@@ -377,3 +377,45 @@ def test_rss_collection_does_not_persist_with_expired_metadata_permission(
 
     assert len(articles) == 2
     assert article_repository.get_article_count() == 0
+
+    
+
+def test_rss_collection_rejects_retention_after_permission_withdrawal(
+    rss_collection_environment,
+):
+    """A later rejection must override an earlier approval."""
+
+    service = rss_collection_environment["service"]
+    article_repository = rss_collection_environment["article_repository"]
+    retention_repository = rss_collection_environment["retention_repository"]
+
+    approved_permission = create_approved_permission("metadata")
+    retention_repository.save_permission(approved_permission)
+
+    rejected_permission = ContentRetentionPermission(
+        source_id="example-news",
+        content_type="metadata",
+        permission_status="rejected",
+        evidence_reference="https://example.com/permission-review",
+        reviewed_by="integration-test",
+        reviewed_at_utc=datetime.now(UTC),
+        notes="Metadata retention permission withdrawn.",
+    )
+    retention_repository.save_permission(rejected_permission)
+
+    articles = service.collect_feed("example-feed")
+
+    history = retention_repository.get_permission_history(
+        "example-news",
+        "metadata",
+    )
+
+    assert len(articles) == 2
+    assert article_repository.get_article_count() == 0
+    assert len(history) == 2
+    assert history[0].permission_status == "rejected"
+    assert history[1].permission_status == "approved"
+    assert retention_repository.is_retention_allowed(
+        "example-news",
+        "metadata",
+    ) is False
