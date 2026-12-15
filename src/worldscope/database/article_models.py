@@ -5,7 +5,7 @@ from datetime import UTC, datetime
 
 @dataclass(frozen=True)
 class StoredArticle:
-    """Represents article metadata prepared for database storage."""
+    """Represents article content prepared for database storage."""
 
     source_id: str
     title: str
@@ -15,11 +15,12 @@ class StoredArticle:
     published_at_utc: datetime | None = None
     author: str | None = None
     summary: str | None = None
+    full_text: str | None = None
     collected_at_utc: datetime | None = None
     id: int | None = None
 
     def __post_init__(self):
-        """Validate article metadata before database storage."""
+        """Validate article metadata and content before storage."""
 
         required_fields = {
             "source_id": self.source_id,
@@ -37,6 +38,11 @@ class StoredArticle:
 
         if self.summary is not None and not isinstance(self.summary, str):
             raise TypeError("Summary must be a string or None.")
+
+        if self.full_text is not None and not isinstance(
+            self.full_text, str
+        ):
+            raise TypeError("Full text must be a string or None.")
 
         if self.id is not None:
             if not isinstance(self.id, int) or isinstance(self.id, bool):

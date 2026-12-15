@@ -222,3 +222,133 @@ def test_get_article_count(repository):
     )
 
     assert repository.get_article_count() == 2
+
+
+
+def test_article_table_includes_full_text_column(repository):
+    """Verify that the articles table includes full_text."""
+
+    with repository._connect() as connection:
+        columns = {
+            row["name"]
+            for row in connection.execute(
+                "PRAGMA table_info(articles)"
+            ).fetchall()
+        }
+
+    assert "full_text" in columns
+
+
+def test_existing_database_is_migrated_without_losing_articles(tmp_path):
+    """Add full_text to an existing database without losing records."""
+
+    database_path = tmp_path / "legacy_worldscope.db"
+
+    with sqlite3.connect(database_path) as connection:
+        connection.execute(
+            """
+            CREATE TABLE articles (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                source_id TEXT NOT NULL,
+                title TEXT NOT NULL,
+                article_url TEXT NOT NULL,
+                normalized_url TEXT NOT NULL UNIQUE,
+                published_at_utc TEXT,
+                author TEXT,
+                summary TEXT,
+                collected_at_utc TEXT NOT NULL
+            )
+            """
+        )
+
+        connection.execute(
+            """
+            INSERT INTO articles (
+                source_id,
+                title,
+                article_url,
+                normalized_url,
+                collected_at_utc
+            )
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            (
+                "example-news",
+                "Existing article",
+                "https://example.com/story",
+                "https://example.com/story",
+                datetime.now(UTC).isoformat(),
+            ),
+        )
+
+    repository = ArticleRepository(database_path)
+
+    article = repository.get_article(1)
+
+    assert article is not None
+    assert article["title"] == "Existing article"
+    assert article["full_text"] is None
+    assert repository.get_article_count() == 1
+
+
+def test_article_migration_is_idempotent(repository):
+    """Repeated initialization must not add errors."""
+
+    repository.initialize_database()
+    repository.initialize_database()
+
+    with repository._connect() as connection:
+        columns = [
+            row["name"]
+            for row in connection.execute(
+                "PRAGMA table_info(articles)"
+            ).fetchall()
+        ]
+
+    assert columns.count("full_text") == 1
+
+
+
+def test_save_article_preserves_full_text(repository):
+    """Verify that full text is stored independently of summary."""
+
+    article = create_article(
+        summary="Short RSS summary.",
+        full_text="This is the complete extracted article content.",
+    )
+
+    article_id = repository.save_article(article)
+    saved_article = repository.get_article(article_id)
+
+    assert saved_article["summary"] == "Short RSS summary."
+    assert (
+        saved_article["full_text"]
+        == "This is the complete extracted article content."
+    )
+
+
+def test_save_article_if_new_preserves_full_text(repository):
+    """Verify that deduplicated insertion stores full text."""
+
+    article = create_article(
+        full_text="Complete article content.",
+    )
+
+    article_id = repository.save_article_if_new(article)
+
+    assert article_id is not None
+
+    saved_article = repository.get_article(article_id)
+
+    assert saved_article["full_text"] == "Complete article content."
+
+
+def test_save_article_without_full_text(repository):
+    """Verify that full text remains NULL when not provided."""
+
+    article = create_article(full_text=None)
+
+    article_id = repository.save_article(article)
+    saved_article = repository.get_article(article_id)
+
+    assert saved_article["full_text"] is None
