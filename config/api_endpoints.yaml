@@ -1,0 +1,16 @@
+
+schema_version: 1
+
+api_endpoints:
+  - endpoint_id: example_news_api
+    source_id: example_news
+    endpoint_url: https://example.com/api/news
+    records_path: articles
+    enabled: false
+
+    fields:
+      title: headline
+      article_url: url
+      published_at: published
+      author: author
+      summary: description
