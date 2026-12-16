@@ -1,4 +1,3 @@
-
 from datetime import UTC, datetime
 
 from worldscope.database.article_models import StoredArticle
@@ -134,63 +133,83 @@ class RSSCollectionService:
                 f"Unable to collect feed '{feed_id}': {error}"
             ) from error
 
-        # Step 6: Filter duplicate article URLs.
+
+        # Step 6: Check retention permissions before updating deduplication state.
+        persistence_enabled = (
+            self.article_repository is not None
+            and self.retention_repository is not None
+        )
+
+        collection_time = datetime.now(UTC)
+
+        metadata_allowed = (
+            not persistence_enabled
+            or self.retention_repository.is_retention_allowed(
+                source.source_id,
+                "metadata",
+                collection_time,
+            )
+        )
+
+        excerpt_allowed = (
+            persistence_enabled
+            and source.store_excerpt
+            and self.retention_repository.is_retention_allowed(
+                source.source_id,
+                "excerpt",
+                collection_time,
+            )
+        )
+
+        # Step 7: Deduplicate without poisoning shared state when
+        # metadata persistence is not permitted.
         unique_articles = []
+        response_seen_urls = set()
 
         for article in articles:
-            if self.deduplicator.is_duplicate(article.article_url):
+            normalized_url = self.deduplicator.normalize_url(
+                article.article_url
+            )
+
+            # Remove duplicates within this feed response.
+            if normalized_url in response_seen_urls:
+                continue
+
+            response_seen_urls.add(normalized_url)
+
+            # Only update shared deduplication state when persistence
+            # is disabled or metadata retention is permitted.
+            if (
+                (not persistence_enabled or metadata_allowed)
+                and self.deduplicator.is_duplicate(article.article_url)
+            ):
                 continue
 
             unique_articles.append(article)
 
-        # Step 7: Persist only independently authorized content.
-        if (
-            self.article_repository is not None
-            and self.retention_repository is not None
-        ):
-            collection_time = datetime.now(UTC)
-
-            metadata_allowed = (
-                self.retention_repository.is_retention_allowed(
-                    source.source_id,
-                    "metadata",
-                    collection_time,
+        # Step 8: Persist only independently authorized content.
+        if persistence_enabled and metadata_allowed:
+            for article in unique_articles:
+                permitted_summary = (
+                    article.summary if excerpt_allowed else None
                 )
-            )
 
-            excerpt_allowed = (
-                source.store_excerpt
-                and self.retention_repository.is_retention_allowed(
-                    source.source_id,
-                    "excerpt",
-                    collection_time,
+                stored_article = StoredArticle(
+                    source_id=article.source_id,
+                    title=article.title,
+                    article_url=article.article_url,
+                    normalized_url=self.deduplicator.normalize_url(
+                        article.article_url
+                    ),
+                    published_at_utc=article.published_at,
+                    author=article.author,
+                    summary=permitted_summary,
+                    collected_at_utc=collection_time,
                 )
-            )
 
-            # Do not persist article records without metadata permission.
-            if metadata_allowed:
-                for article in unique_articles:
+                self.article_repository.save_article_if_new(
+                    stored_article
+                )
 
-                    permitted_summary = (
-                        article.summary if excerpt_allowed else None
-                    )
-
-                    stored_article = StoredArticle(
-                        source_id=article.source_id,
-                        title=article.title,
-                        article_url=article.article_url,
-                        normalized_url=self.deduplicator.normalize_url(
-                            article.article_url
-                        ),
-                        published_at_utc=article.published_at,
-                        author=article.author,
-                        summary=permitted_summary,
-                        collected_at_utc=collection_time,
-                    )
-
-                    self.article_repository.save_article_if_new(
-                        stored_article
-                    )
-
-        # Step 8: Return unique RSS articles.
+        # Step 9: Return unique RSS articles.
         return unique_articles

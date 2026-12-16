@@ -419,3 +419,36 @@ def test_rss_collection_rejects_retention_after_permission_withdrawal(
         "example-news",
         "metadata",
     ) is False
+
+
+
+def test_rss_collection_can_persist_after_metadata_permission_is_approved(
+    rss_collection_environment,
+):
+    """Allow persistence when metadata permission is granted later."""
+
+    service = rss_collection_environment["service"]
+    article_repository = rss_collection_environment["article_repository"]
+    retention_repository = rss_collection_environment["retention_repository"]
+
+    # First collection: metadata permission has not been granted.
+    first_collection = service.collect_feed("example-feed")
+
+    assert len(first_collection) == 2
+    assert article_repository.get_article_count() == 0
+
+    # Grant metadata retention permission.
+    retention_repository.save_permission(
+        create_approved_permission("metadata")
+    )
+
+    # Second collection: use the same service and deduplicator.
+    second_collection = service.collect_feed("example-feed")
+
+    stored_articles = article_repository.get_articles_by_source(
+        "example-news"
+    )
+
+    assert len(second_collection) == 2
+    assert article_repository.get_article_count() == 2
+    assert len(stored_articles) == 2
