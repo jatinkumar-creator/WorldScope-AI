@@ -1,6 +1,8 @@
 
 import json
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
@@ -363,12 +365,20 @@ def test_rss_and_api_collectors_share_deduplication(
         "fetch_content",
         lambda feed_url: rss_xml,
     )
+    robots_checker = Mock(spec=RobotsChecker)
+    robots_checker.check.return_value = SimpleNamespace(
+        allowed=True,
+        status="allowed",
+        reason="Robots policy permits collection.",
+        audit_record=None,
+   )
 
     rss_service = RSSCollectionService(
         feed_registry=rss_feed_registry,
         source_registry=rss_source_registry,
         policy_validator=SourcePolicyValidator(),
         fetcher=rss_fetcher,
+        robots_checker=robots_checker,
         deduplicator=shared_deduplicator,
         article_repository=article_repository,
         retention_repository=retention_repository,

@@ -1,4 +1,4 @@
-from datetime import UTC, datetime
+﻿from datetime import UTC, datetime
 
 from worldscope.database.article_models import StoredArticle
 from worldscope.database.article_repository import ArticleRepository
@@ -6,6 +6,7 @@ from worldscope.database.content_retention_repository import (
     ContentRetentionPermissionRepository,
 )
 from worldscope.ingestion.access_policy import SourcePolicyValidator
+from worldscope.ingestion.robots_checker import RobotsChecker
 from worldscope.ingestion.rss.deduplication import ArticleDeduplicator
 from worldscope.ingestion.rss.feed_fetcher import (
     FeedFetchError,
@@ -38,6 +39,7 @@ class RSSCollectionService:
         retention_repository: (
             ContentRetentionPermissionRepository | None
         ) = None,
+        robots_checker: RobotsChecker | None = None,
     ):
         if not isinstance(feed_registry, RSSFeedRegistry):
             raise TypeError("feed_registry must be an RSSFeedRegistry.")
@@ -80,6 +82,14 @@ class RSSCollectionService:
                 "ContentRetentionPermissionRepository or None."
             )
 
+        if robots_checker is not None and not isinstance(
+            robots_checker,
+            RobotsChecker,
+        ):
+            raise TypeError(
+                "robots_checker must be a RobotsChecker or None."
+            )
+
         if (
             article_repository is not None
             and retention_repository is None
@@ -93,6 +103,7 @@ class RSSCollectionService:
         self.source_registry = source_registry
         self.policy_validator = policy_validator
         self.fetcher = fetcher
+        self.robots_checker = robots_checker
 
         self.deduplicator = (
             deduplicator
@@ -125,7 +136,27 @@ class RSSCollectionService:
         if not decision.allowed:
             raise CollectionPolicyError(decision.reason)
 
-        # Step 5: Fetch and parse RSS articles securely.
+        # Step 5: Check actual robots.txt authorization.
+        if source.robots_check_required:
+            if self.robots_checker is None:
+                raise CollectionPolicyError(
+                    "Robots checking is required for this source, "
+                    "but no RobotsChecker is configured."
+                )
+
+            robots_decision = self.robots_checker.check(
+                source.base_url,
+                feed.feed_url,
+                source.source_id,
+            )
+
+            if not robots_decision.allowed:
+                raise CollectionPolicyError(
+                    "robots.txt policy denied RSS collection: "
+                    f"{robots_decision.reason}"
+                )
+
+        # Step 6: Fetch and parse RSS articles securely.
         try:
             articles = self.fetcher.fetch_articles(feed)
         except FeedFetchError as error:
@@ -133,8 +164,8 @@ class RSSCollectionService:
                 f"Unable to collect feed '{feed_id}': {error}"
             ) from error
 
-
-        # Step 6: Check retention permissions before updating deduplication state.
+        # Step 7: Check retention permissions before updating
+        # shared deduplication state.
         persistence_enabled = (
             self.article_repository is not None
             and self.retention_repository is not None
@@ -161,7 +192,7 @@ class RSSCollectionService:
             )
         )
 
-        # Step 7: Deduplicate without poisoning shared state when
+        # Step 8: Deduplicate without poisoning shared state when
         # metadata persistence is not permitted.
         unique_articles = []
         response_seen_urls = set()
@@ -187,7 +218,7 @@ class RSSCollectionService:
 
             unique_articles.append(article)
 
-        # Step 8: Persist only independently authorized content.
+        # Step 9: Persist only independently authorized content.
         if persistence_enabled and metadata_allowed:
             for article in unique_articles:
                 permitted_summary = (
@@ -211,5 +242,5 @@ class RSSCollectionService:
                     stored_article
                 )
 
-        # Step 9: Return unique RSS articles.
+        # Step 10: Return unique RSS articles.
         return unique_articles

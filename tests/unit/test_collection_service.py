@@ -1,5 +1,5 @@
-
-from datetime import UTC, datetime, timedelta
+﻿from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
@@ -16,6 +16,7 @@ from worldscope.ingestion.models import NewsSource
 from worldscope.ingestion.retention_models import (
     ContentRetentionPermission,
 )
+from worldscope.ingestion.robots_checker import RobotsChecker
 from worldscope.ingestion.rss.collection_service import (
     CollectionPolicyError,
     FeedCollectionError,
@@ -108,6 +109,14 @@ def collection_setup():
         )
     )
 
+    robots_checker = Mock(spec=RobotsChecker)
+    robots_checker.check.return_value = SimpleNamespace(
+        allowed=True,
+        status="allowed",
+        reason="Robots policy permits collection.",
+        audit_record=None,
+   )
+
     fetcher = SecureRSSFeedFetcher()
     fetcher.fetch_articles = Mock(return_value=[])
 
@@ -135,6 +144,7 @@ def collection_setup():
         source_registry=source_registry,
         policy_validator=policy_validator,
         fetcher=fetcher,
+        robots_checker=robots_checker,
     )
 
     return {
@@ -144,6 +154,7 @@ def collection_setup():
         "source_registry": source_registry,
         "policy_validator": policy_validator,
         "fetcher": fetcher,
+        "robots_checker": robots_checker,
     }
 
 
@@ -449,6 +460,7 @@ def test_collection_service_persists_articles(collection_setup, tmp_path):
         source_registry=collection_setup["source_registry"],
         policy_validator=collection_setup["policy_validator"],
         fetcher=collection_setup["fetcher"],
+        robots_checker=collection_setup["robots_checker"],
         article_repository=repository,
         retention_repository=retention_repository,
     )
@@ -495,6 +507,7 @@ def test_collection_service_prevents_duplicate_database_records(
         source_registry=collection_setup["source_registry"],
         policy_validator=collection_setup["policy_validator"],
         fetcher=collection_setup["fetcher"],
+        robots_checker=collection_setup["robots_checker"],
         article_repository=repository,
         retention_repository=retention_repository,
     )
@@ -541,6 +554,7 @@ def test_collection_service_does_not_store_summary_by_default(
         source_registry=collection_setup["source_registry"],
         policy_validator=collection_setup["policy_validator"],
         fetcher=collection_setup["fetcher"],
+        robots_checker=collection_setup["robots_checker"],
         article_repository=repository,
         retention_repository=retention_repository,
     )
@@ -592,6 +606,7 @@ def test_collection_service_stores_permitted_excerpt(
         source_registry=collection_setup["source_registry"],
         policy_validator=collection_setup["policy_validator"],
         fetcher=collection_setup["fetcher"],
+        robots_checker=collection_setup["robots_checker"],
         article_repository=repository,
         retention_repository=retention_repository,
     )
@@ -634,6 +649,7 @@ def test_collection_service_does_not_persist_without_metadata_permission(
         source_registry=collection_setup["source_registry"],
         policy_validator=collection_setup["policy_validator"],
         fetcher=collection_setup["fetcher"],
+        robots_checker=collection_setup["robots_checker"],
         article_repository=repository,
         retention_repository=retention_repository,
     )
@@ -673,6 +689,7 @@ def test_collection_service_does_not_persist_with_rejected_metadata_permission(
         source_registry=collection_setup["source_registry"],
         policy_validator=collection_setup["policy_validator"],
         fetcher=collection_setup["fetcher"],
+        robots_checker=collection_setup["robots_checker"],
         article_repository=repository,
         retention_repository=retention_repository,
     )
@@ -719,6 +736,7 @@ def test_metadata_permission_does_not_authorize_excerpt_retention(
         source_registry=collection_setup["source_registry"],
         policy_validator=collection_setup["policy_validator"],
         fetcher=collection_setup["fetcher"],
+        robots_checker=collection_setup["robots_checker"],
         article_repository=repository,
         retention_repository=retention_repository,
     )
@@ -770,6 +788,7 @@ def test_collection_service_does_not_store_rejected_excerpt(
         source_registry=collection_setup["source_registry"],
         policy_validator=collection_setup["policy_validator"],
         fetcher=collection_setup["fetcher"],
+        robots_checker=collection_setup["robots_checker"],
         article_repository=repository,
         retention_repository=retention_repository,
     )
@@ -820,6 +839,7 @@ def test_collection_service_does_not_store_expired_excerpt(
         source_registry=collection_setup["source_registry"],
         policy_validator=collection_setup["policy_validator"],
         fetcher=collection_setup["fetcher"],
+        robots_checker=collection_setup["robots_checker"],
         article_repository=repository,
         retention_repository=retention_repository,
     )

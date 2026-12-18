@@ -1,5 +1,7 @@
 
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
@@ -12,6 +14,7 @@ from worldscope.ingestion.models import NewsSource
 from worldscope.ingestion.retention_models import (
     ContentRetentionPermission,
 )
+from worldscope.ingestion.robots_checker import RobotsChecker
 from worldscope.ingestion.rss.collection_service import (
     CollectionPolicyError,
     FeedCollectionError,
@@ -61,6 +64,7 @@ def rss_collection_environment(monkeypatch, tmp_path):
         permission_status="approved",
         robots_review_status="approved",
         terms_review_status="approved",
+        robots_check_required=True,
     )
 
     feed = RSSFeed(
@@ -73,13 +77,33 @@ def rss_collection_environment(monkeypatch, tmp_path):
     source_registry.add_source(source)
     feed_registry.add_feed(feed)
 
+    # Create the RSS fetcher.
     fetcher = SecureRSSFeedFetcher()
 
-    # Replace only the external network operation.
+    # Track RSS fetch operations without making real network requests.
+    mock_fetch_content = Mock(return_value=RSS_XML)
+
     monkeypatch.setattr(
         fetcher,
         "fetch_content",
-        lambda feed_url: RSS_XML,
+        mock_fetch_content,
+    )
+
+    # Create the real RobotsChecker.
+    robots_checker = RobotsChecker()
+
+    # Mock the robots.txt HTTP response.
+    # This response permits all URLs on the example.com domain.
+    robots_response = SimpleNamespace(
+        status_code=200,
+        final_url="https://example.com/robots.txt",
+        content=b"User-agent: *\nAllow: /\n",
+    )
+
+    monkeypatch.setattr(
+        robots_checker.http_client,
+        "fetch_response",
+        lambda url: robots_response,
     )
 
     # Use isolated SQLite databases for each test.
@@ -91,6 +115,7 @@ def rss_collection_environment(monkeypatch, tmp_path):
         tmp_path / "permissions.db"
     )
 
+    # Build the RSS collection service.
     service = RSSCollectionService(
         feed_registry=feed_registry,
         source_registry=source_registry,
@@ -98,13 +123,16 @@ def rss_collection_environment(monkeypatch, tmp_path):
         fetcher=fetcher,
         article_repository=article_repository,
         retention_repository=retention_repository,
+        robots_checker=robots_checker,
     )
 
     return {
         "service": service,
         "feed": feed,
         "fetcher": fetcher,
+        "mock_fetch_content": mock_fetch_content,
         "source": source,
+        "robots_checker": robots_checker,
         "article_repository": article_repository,
         "retention_repository": retention_repository,
     }
@@ -216,13 +244,9 @@ def test_rss_collection_does_not_persist_without_metadata_permission(
     service = rss_collection_environment["service"]
     article_repository = rss_collection_environment["article_repository"]
 
-    # No metadata permission is recorded.
     articles = service.collect_feed("example-feed")
 
-    # Articles can be collected transiently.
     assert len(articles) == 2
-
-    # But none can be persisted without metadata approval.
     assert article_repository.get_article_count() == 0
 
 
@@ -235,12 +259,10 @@ def test_rss_collection_persists_without_excerpt_when_excerpt_permission_missing
     article_repository = rss_collection_environment["article_repository"]
     retention_repository = rss_collection_environment["retention_repository"]
 
-    # Approve metadata retention only.
     retention_repository.save_permission(
         create_approved_permission("metadata")
     )
 
-    # Deliberately do not approve excerpt retention.
     articles = service.collect_feed("example-feed")
 
     stored_articles = article_repository.get_articles_by_source(
@@ -266,7 +288,6 @@ def test_rss_collection_persists_excerpt_when_approved(
     article_repository = rss_collection_environment["article_repository"]
     retention_repository = rss_collection_environment["retention_repository"]
 
-    # Both publisher policy and database permission must allow excerpts.
     source.store_excerpt = True
     source.retention_mode = "permitted_excerpt"
 
@@ -378,7 +399,6 @@ def test_rss_collection_does_not_persist_with_expired_metadata_permission(
     assert len(articles) == 2
     assert article_repository.get_article_count() == 0
 
-    
 
 def test_rss_collection_rejects_retention_after_permission_withdrawal(
     rss_collection_environment,
@@ -401,6 +421,7 @@ def test_rss_collection_rejects_retention_after_permission_withdrawal(
         reviewed_at_utc=datetime.now(UTC),
         notes="Metadata retention permission withdrawn.",
     )
+
     retention_repository.save_permission(rejected_permission)
 
     articles = service.collect_feed("example-feed")
@@ -415,11 +436,11 @@ def test_rss_collection_rejects_retention_after_permission_withdrawal(
     assert len(history) == 2
     assert history[0].permission_status == "rejected"
     assert history[1].permission_status == "approved"
+
     assert retention_repository.is_retention_allowed(
         "example-news",
         "metadata",
     ) is False
-
 
 
 def test_rss_collection_can_persist_after_metadata_permission_is_approved(
@@ -452,3 +473,84 @@ def test_rss_collection_can_persist_after_metadata_permission_is_approved(
     assert len(second_collection) == 2
     assert article_repository.get_article_count() == 2
     assert len(stored_articles) == 2
+
+
+def test_rss_collection_rejects_disallowed_robots_url(
+    rss_collection_environment,
+    monkeypatch,
+):
+    """Do not fetch an RSS feed disallowed by robots.txt."""
+
+    service = rss_collection_environment["service"]
+    mock_fetch_content = rss_collection_environment["mock_fetch_content"]
+    robots_checker = rss_collection_environment["robots_checker"]
+
+    disallowed_response = SimpleNamespace(
+        status_code=200,
+        final_url="https://example.com/robots.txt",
+        content=b"User-agent: *\nDisallow: /rss.xml\n",
+    )
+
+    monkeypatch.setattr(
+        robots_checker.http_client,
+        "fetch_response",
+        lambda url: disallowed_response,
+    )
+
+    with pytest.raises(
+        CollectionPolicyError,
+        match="robots",
+    ):
+        service.collect_feed("example-feed")
+
+    # The RSS feed must not be fetched after robots.txt denies access.
+    mock_fetch_content.assert_not_called()
+
+
+def test_rss_collection_rejects_unavailable_robots(
+    rss_collection_environment,
+    monkeypatch,
+):
+    """Fail closed when robots.txt cannot be retrieved."""
+
+    service = rss_collection_environment["service"]
+    mock_fetch_content = rss_collection_environment["mock_fetch_content"]
+    robots_checker = rss_collection_environment["robots_checker"]
+
+    unavailable_response = SimpleNamespace(
+        status_code=503,
+        final_url="https://example.com/robots.txt",
+        content=b"",
+    )
+
+    monkeypatch.setattr(
+        robots_checker.http_client,
+        "fetch_response",
+        lambda url: unavailable_response,
+    )
+
+    with pytest.raises(
+        CollectionPolicyError,
+        match="robots",
+    ):
+        service.collect_feed("example-feed")
+
+    # The RSS feed must not be fetched if robots.txt is unavailable.
+    mock_fetch_content.assert_not_called()
+
+
+def test_rss_collection_checks_robots_before_fetching(
+    rss_collection_environment,
+):
+    """Check robots authorization before fetching the RSS feed."""
+
+    service = rss_collection_environment["service"]
+    mock_fetch_content = rss_collection_environment["mock_fetch_content"]
+
+    articles = service.collect_feed("example-feed")
+
+    assert len(articles) == 2
+
+    # The mocked robots response permits the feed.
+    # The RSS feed should therefore be fetched exactly once.
+    mock_fetch_content.assert_called_once()
